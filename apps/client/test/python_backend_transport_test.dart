@@ -965,6 +965,10 @@ void main() {
         requests.map((request) => request.url.path),
         everyElement('/v1/ufmg/session'),
       );
+      expect(
+        requests.map((request) => request.headers['X-Academic-Contract']),
+        everyElement('3'),
+      );
       expect(jsonDecode(requests[1].body), {
         'username': '2025019259',
         'password': 'private-password',
