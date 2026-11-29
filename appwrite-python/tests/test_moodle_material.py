@@ -87,10 +87,10 @@ def test_requires_current_term_authorization(saved: MoodleTokens | None) -> None
         )
 
 
-def test_revoked_webservice_token_is_deleted() -> None:
+def test_unrecognized_module_error_does_not_delete_saved_token() -> None:
     tokens = _Tokens(_saved_tokens(), [])
 
-    with pytest.raises(MoodleAuthorizationRequired):
+    with pytest.raises(InvalidMoodleResponse):
         MoodleMaterialService(
             tokens,
             _Client(InvalidMoodleResponse("module_files_rejected")),
@@ -102,7 +102,7 @@ def test_revoked_webservice_token_is_deleted() -> None:
             now=10,
         )
 
-    assert tokens.deleted == ["user-1"]
+    assert tokens.deleted == []
 
 
 def test_unexpected_moodle_shape_does_not_discard_valid_authorization() -> None:

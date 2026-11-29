@@ -342,15 +342,15 @@ def test_moodle_sync_factory_shares_one_client_across_all_remote_stages(
     # remote stage of this sync.
     shared_sessions = service._dates._sessions
     assert shared_sessions._store is sessions
-    assert service._dates._client is client
+    assert service._dates._client._client is client
     assert service._dates._courses is courses
     assert service._dates._dates._firestore is firestore
     assert service._content._sessions is shared_sessions
-    assert service._content._client is client
+    assert service._content._client._client is client
     assert service._content._courses is courses
     assert service._content._catalog is catalog
     assert service._capabilities._sessions is shared_sessions
-    assert service._capabilities._client is client
+    assert service._capabilities._client._client is client
     assert service._capabilities._tokens._store is tokens
 
 
@@ -642,10 +642,10 @@ def test_unified_academic_sync_factory_reuses_one_moodle_client(
 
     service = function._unified_academic_sync_service({}, "user")
 
-    assert service._siga._dates._client is client
-    assert service._moodle._dates._client is client
-    assert service._moodle._content._client is client
-    assert service._plans.importer._client is client
+    assert service._siga._dates._client._client is client
+    assert service._moodle._dates._client._client is client
+    assert service._moodle._content._client._client is client
+    assert service._plans.importer._client._client is client
 
 
 def test_ufmg_session_routes_are_authenticated_and_sanitized(
@@ -1648,6 +1648,7 @@ def test_moodle_material_files_route_returns_authentication_rejection(
     ("error", "status", "code"),
     [
         (MoodleAuthorizationRequired(), 401, "moodle_authorization_required"),
+        (UFMGReauthenticationRequired(), 401, "ufmg_reauthentication_required"),
         (MoodleUnavailable(), 503, "moodle_unavailable"),
         (InvalidMoodleResponse("module_file_url"), 502, "moodle_response_invalid"),
         (MoodleTokenStoreUnavailable(), 503, "moodle_token_store_unavailable"),
@@ -2227,14 +2228,24 @@ def test_moodle_material_files_route_rejects_invalid_bodies(
 def test_moodle_material_service_factory_uses_server_dependencies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    values = {"tokens": object(), "client": object()}
+    values = {"tokens": object(), "sessions": object(), "client": object(), "wrapped": object()}
     monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
-    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda: values["client"])
+    monkeypatch.setattr(function, "_ufmg_session_store", lambda _headers: values["sessions"])
+    monkeypatch.setattr(
+        function,
+        "MoodleStructuredDatesClient",
+        lambda **_kwargs: values["client"],
+    )
+    monkeypatch.setattr(
+        function,
+        "_moodle_auto_refresh_client",
+        lambda client, sessions, tokens, user_id, telemetry: values["wrapped"],
+    )
 
-    service = function._moodle_material_service({})
+    service = function._moodle_material_service({}, "user-1", telemetry=lambda *_: None)
 
-    assert service._tokens is values["tokens"]
-    assert service._client is values["client"]
+    assert service._tokens._store is values["tokens"]
+    assert service._client is values["wrapped"]
 
 
 def test_moodle_token_store_builds_only_with_complete_secure_configuration(
@@ -2296,12 +2307,9 @@ def test_moodle_content_discovery_factory_uses_server_dependencies(
 
     monkeypatch.setattr(function, "MoodleContentDiscoveryService", Service)
     assert function._moodle_content_discovery_service({}, "user").__class__ is Service
-    assert captured == (
-        values["sessions"],
-        values["client"],
-        values["courses"],
-        values["catalog"],
-    )
+    assert captured[0] is values["sessions"]
+    assert captured[1]._client is values["client"]
+    assert captured[2:] == (values["courses"], values["catalog"])
     assert options["tokens"] is values["tokens"]
 
 
@@ -2460,12 +2468,9 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
 
     monkeypatch.setattr(function, "MoodleDateImportService", Service)
     assert function._moodle_date_import_service({}, "user").__class__ is Service
-    assert captured == (
-        values["sessions"],
-        values["client"],
-        values["courses"],
-        values["dates"],
-    )
+    assert captured[0] is values["sessions"]
+    assert captured[1]._client is values["client"]
+    assert captured[2:] == (values["courses"], values["dates"])
     assert captured_tokens is values["tokens"]
 
 

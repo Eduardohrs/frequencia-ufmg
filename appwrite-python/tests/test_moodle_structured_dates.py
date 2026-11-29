@@ -627,6 +627,25 @@ def test_webservice_json_classifies_invalid_json_and_moodle_errors(
         assert error.value.reason == reason
 
 
+def test_webservice_json_fallback_classifies_explicit_invalid_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    client = MoodleStructuredDatesClient(opener=_Opener([]))
+    monkeypatch.setattr(
+        client,
+        "_open",
+        lambda _request: (
+            b'{"exception":"moodle_exception","errorcode":"invalidtoken"}',
+            endpoint,
+            "application/json",
+        ),
+    )
+
+    with pytest.raises(MoodleAuthorizationRequired):
+        client._webservice_json("T" * 32, term="2026-2", function="test", args={})
+
+
 def test_mobile_calendar_rejects_invalid_shape_and_conflicting_duplicate_events() -> None:
     endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
     invalid = MoodleStructuredDatesClient(
@@ -781,6 +800,22 @@ def test_mobile_read_function_probe_stops_on_unusable_site_info(
     assert len(opener.requests) == 1
     assert "private" not in json.dumps(result)
     assert "T" * 32 not in json.dumps(result)
+
+
+def test_assignment_status_batch_propagates_confirmed_invalid_token_for_recovery() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    response = _Response(
+        b'{"exception":"moodle_exception","errorcode":"invalidtoken"}',
+        endpoint,
+        content_type="application/json",
+    )
+
+    with pytest.raises(MoodleAuthorizationRequired):
+        MoodleStructuredDatesClient(opener=_Opener([response])).fetch_assignment_submissions_bulk(
+            webservice_token="T" * 32,
+            term="2026-2",
+            assignment_ids=[123],
+        )
 
 
 def test_mobile_read_function_probe_classifies_transport_and_endpoint_failures() -> None:
@@ -3331,6 +3366,18 @@ def test_module_files_reject_untrusted_or_unsupported_responses(
             private_token="aaaaaaaaaaaaaaaa",
         )
     assert caught.value.reason == reason
+
+
+def test_module_files_classifies_only_explicit_invalid_token_as_reauthentication() -> None:
+    with pytest.raises(MoodleAuthorizationRequired):
+        _parse_module_files(
+            json.dumps(
+                {"exception": "moodle_exception", "errorcode": "invalidtoken"}
+            ).encode(),
+            root="/20262",
+            source_id=701,
+            private_token="a" * 24,
+        )
 
 
 @pytest.mark.parametrize(
