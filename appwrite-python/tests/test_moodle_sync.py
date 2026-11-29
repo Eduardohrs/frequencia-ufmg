@@ -1,3 +1,5 @@
+from threading import Event
+
 import pytest
 
 from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
@@ -176,6 +178,11 @@ def test_parallel_sync_runs_independent_stages_and_emits_dependency_graph() -> N
         and node["depends_on"] == ["moodle_content_discovery"]
         for node in graph[0]["nodes"]
     )
+    assert any(
+        node["name"] == "moodle_capability_probe"
+        and node["depends_on"] == ["moodle_date_import", "moodle_content_discovery"]
+        for node in graph[0]["nodes"]
+    )
 
     no_snapshot = MoodleSyncService(
         _Stage({"created": 1}),
@@ -184,6 +191,36 @@ def test_parallel_sync_runs_independent_stages_and_emits_dependency_graph() -> N
         parallel_stages=True,
     ).sync("owner", now=42)
     assert "activities" not in no_snapshot
+
+
+def test_parallel_capability_probe_waits_for_token_reads_to_finish() -> None:
+    dates_finished = Event()
+    content_finished = Event()
+
+    class Dates:
+        def import_dates(self, _user: str, *, now: int) -> dict[str, int]:
+            assert now == 42
+            dates_finished.set()
+            return {"created": 0}
+
+    class Content:
+        def discover(self, _user: str, *, now: int) -> dict[str, object]:
+            assert now == 42
+            content_finished.set()
+            return {"courses": []}
+
+    class Capabilities:
+        def probe(self, _user: str, *, now: int) -> dict[str, bool | str]:
+            assert now == 42
+            assert dates_finished.is_set()
+            assert content_finished.is_set()
+            return {"direct_download_supported": True}
+
+    result = MoodleSyncService(
+        Dates(), Content(), Capabilities(), parallel_stages=True
+    ).sync("owner", now=42)
+
+    assert result["capabilities"] == {"direct_download_supported": True}
 
 
 @pytest.mark.parametrize("parallel_stages", [False, True])

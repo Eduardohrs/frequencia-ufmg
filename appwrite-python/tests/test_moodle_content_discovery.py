@@ -105,6 +105,14 @@ class _Tokens:
         self.deleted = True
         self.value = None
 
+    def delete_if_webservice_token_matches(self, user_id: str, rejected_token: str) -> bool:
+        assert user_id == "user"
+        if self.value is None or self.value.webservice_token != rejected_token:
+            return False
+        self.deleted = True
+        self.value = None
+        return True
+
 
 def _tokens() -> MoodleTokens:
     return MoodleTokens(

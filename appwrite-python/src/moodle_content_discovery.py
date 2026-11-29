@@ -41,6 +41,8 @@ class _Tokens(Protocol):
 
     def delete(self, user_id: str) -> None: ...
 
+    def delete_if_webservice_token_matches(self, user_id: str, rejected_token: str) -> bool: ...
+
 
 class _Courses(Protocol):
     def list_courses(self) -> list[dict[str, Any]]: ...
@@ -141,7 +143,9 @@ class MoodleContentDiscoveryService:
                             },
                         )
                     except MoodleAuthorizationRequired:
-                        cast(_Tokens, self._tokens).delete(user_id)
+                        cast(_Tokens, self._tokens).delete_if_webservice_token_matches(
+                            user_id, mobile_tokens.webservice_token
+                        )
                         mobile_tokens = None
                         _emit(
                             self._telemetry,

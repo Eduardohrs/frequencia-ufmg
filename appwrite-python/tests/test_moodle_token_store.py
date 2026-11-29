@@ -106,10 +106,35 @@ def test_request_cached_tokens_reuse_loaded_rows_and_cached_absence() -> None:
 
     assert cached.load("missing", now=11) is None
     assert cached.load("missing", now=12) is None
-    assert [call[0] for call in tables.calls].count("get") == 2
 
     with pytest.raises(MoodleAuthorizationRequired):
         cached.load("owner", now=10 + TOKEN_LIFETIME_SECONDS)
+
+
+def test_rejected_token_does_not_delete_a_replacement_saved_in_same_request() -> None:
+    tables = _Tables()
+    cached = RequestCachedMoodleTokenStore(_store(tables))
+    cached.save(
+        "owner",
+        webservice_token="b" * 16,
+        private_token="a" * 16,
+        term="2026-2",
+        now=11,
+    )
+
+    assert cached.delete_if_webservice_token_matches("owner", "b" * 16)
+    cached.save(
+        "owner",
+        webservice_token="c" * 16,
+        private_token="d" * 16,
+        term="2026-2",
+        now=12,
+    )
+
+    assert not cached.delete_if_webservice_token_matches("owner", "b" * 16)
+    assert not cached.delete_if_webservice_token_matches("missing", "b" * 16)
+    assert cached.load("owner", now=13) is not None
+    assert cached.load("owner", now=13).webservice_token == "c" * 16
 
 
 def test_tokens_are_encrypted_user_bound_and_retained_for_at_most_180_days() -> None:

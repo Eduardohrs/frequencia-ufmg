@@ -352,6 +352,7 @@ class MoodleStructuredDatesClient:
                     "moodle_course_id": str(canonical[0]["id"]),
                     "status": "empty",
                     "candidates": [],
+                    "activity_candidates": [],
                 }
                 matched.append((code, canonical[0], "canonical"))
                 matched.extend(
