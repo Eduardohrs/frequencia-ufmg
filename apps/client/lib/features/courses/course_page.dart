@@ -1545,14 +1545,29 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           courses: _courses,
           sessionsByCourse: _sessionsByCourse,
           loadSessions: () async {
-            final loaded = await Future.wait([
+            final sessions = <String, List<SessionRecord>>{};
+            final failedCourseIds = <String>{};
+            await Future.wait([
               for (final course in _courses)
-                widget.sessionRepository.listSessions(course.id),
+                () async {
+                  try {
+                    sessions[course.id] = await widget.sessionRepository
+                        .listSessions(course.id);
+                  } catch (error, stackTrace) {
+                    failedCourseIds.add(course.id);
+                    await widget.logger.recordError(
+                      error,
+                      stackTrace,
+                      context: 'pending_center_course_sessions',
+                      parameters: {'course_id': course.id},
+                    );
+                  }
+                }(),
             ]);
-            return {
-              for (var index = 0; index < _courses.length; index++)
-                _courses[index].id: loaded[index],
-            };
+            return PendingSessionLoadResult(
+              sessionsByCourse: sessions,
+              failedCourseIds: failedCourseIds,
+            );
           },
           loadSessionsOnOpen: !_usingOverviewSnapshot,
           datesByCourse: _datesByCourse,
@@ -1560,6 +1575,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           logger: widget.logger,
           isLocalCopy: _usingLocalCopy,
           syncIssues: pendingCenterSyncIssues(_academicSync?.result),
+          unavailableDateCourses: _unavailableDateCourses,
           scheduleGateway: scheduleGateway is BackendSchedulePendencyGateway
               ? scheduleGateway as BackendSchedulePendencyGateway
               : null,
@@ -1585,12 +1601,24 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         initialPendencyId: pendencyId,
       ),
     );
+    if (mounted) await _load();
   }
 
   Future<void> _openAttendanceRecord(
     CourseRecord course,
     SessionRecord session,
   ) async {
+    final initialSessions = List<SessionRecord>.of(
+      _sessionsByCourse[course.id] ?? const <SessionRecord>[],
+    );
+    final sessionIndex = initialSessions.indexWhere(
+      (item) => item.id == session.id,
+    );
+    if (sessionIndex == -1) {
+      initialSessions.add(session);
+    } else {
+      initialSessions[sessionIndex] = session;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         settings: const RouteSettings(name: 'course'),
@@ -1599,9 +1627,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           courseCode: course.code,
           courseName: course.displayName,
           initialSessionId: session.id,
-          initialSessions: _usingOverviewSnapshot
-              ? _sessionsByCourse[course.id]
-              : null,
+          initialSessions: _usingOverviewSnapshot ? initialSessions : null,
           repository: widget.sessionRepository,
           logger: widget.logger,
           attendanceEvaluator: widget.attendanceEvaluator,

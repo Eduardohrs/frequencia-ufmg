@@ -149,9 +149,11 @@ void main() {
           datesByCourse: const {},
           now: () => _now,
           logger: _Logger(),
-          loadSessions: () async => {
-            course.id: [session],
-          },
+          loadSessions: () async => PendingSessionLoadResult(
+            sessionsByCourse: {
+              course.id: [session],
+            },
+          ),
           loadSessionsOnOpen: true,
           onOpenAttendance: (_, _) async {},
           onOpenDate: (_, _) async {},
@@ -190,9 +192,11 @@ void main() {
           datesByCourse: const {},
           now: () => _now,
           logger: _Logger(),
-          loadSessions: () async => {
-            course.id: [current],
-          },
+          loadSessions: () async => PendingSessionLoadResult(
+            sessionsByCourse: {
+              course.id: [current],
+            },
+          ),
           onOpenAttendance: (_, _) async {
             current = _session(
               id: 'corrected-pending',
@@ -255,6 +259,59 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('POO'), findsOneWidget);
+    expect(logger.errors, contains('pending_center_sessions'));
+    expect(
+      find.byKey(const Key('pending-center-sessions-error')),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+  });
+
+  testWidgets('fallback failure does not claim that everything is clear', (
+    tester,
+  ) async {
+    var attempts = 0;
+    final course = _course();
+    final logger = _Logger();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: logger,
+          loadSessions: () async {
+            attempts++;
+            if (attempts == 1) throw StateError('offline');
+            return PendingSessionLoadResult(
+              sessionsByCourse: {course.id: const []},
+            );
+          },
+          loadSessionsOnOpen: true,
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('pending-center-sessions-error')),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+    await tester.tap(find.byTooltip('Tentar novamente'));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(
+      find.byKey(const Key('pending-center-sessions-error')),
+      findsNothing,
+    );
+    expect(find.text('Tudo em dia.'), findsOneWidget);
     expect(logger.errors, contains('pending_center_sessions'));
   });
 
@@ -446,6 +503,107 @@ void main() {
       findsNothing,
     );
     expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+
+  testWidgets('refreshes schedules and sessions after resolving a change', (
+    tester,
+  ) async {
+    final course = _course();
+    final pending = _session(
+      id: 'schedule-pending',
+      startsAt: _now.subtract(const Duration(days: 1)),
+    );
+    var currentSessions = <SessionRecord>[pending];
+    final gateway = _ScheduleGateway()
+      ..items = const [
+        PythonSchedulePendency(
+          id: 'pendency-1',
+          courseId: 'course-1',
+          courseCode: 'DCC203',
+          courseName: 'Programação Orientada a Objetos',
+          currentSchedule: 'terça, 14h',
+          newSchedule: 'quinta, 14h',
+          reason: 'Mudança da fonte',
+          status: 'pending',
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: {course.id: currentSessions},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          scheduleGateway: gateway,
+          loadSessions: () async => PendingSessionLoadResult(
+            sessionsByCourse: {course.id: currentSessions},
+          ),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {
+            gateway.items = const [];
+            currentSessions = const [];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(
+        const Key('pending-center-attendance-course-1-schedule-pending'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const Key('pending-center-schedule-pendency-1')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('pending-center-schedule-pendency-1')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const Key('pending-center-attendance-course-1-schedule-pending'),
+      ),
+      findsNothing,
+    );
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+
+  testWidgets('shows an actionable notice when course dates were unavailable', (
+    tester,
+  ) async {
+    var openedSync = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [_course()],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          unavailableDateCourses: const {'course-1'},
+          now: () => _now,
+          logger: _Logger(),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async => openedSync = true,
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Tudo em dia.'), findsNothing);
+    expect(find.text('Sem prazos próximos.'), findsNothing);
+    await tester.tap(find.byKey(const Key('pending-center-dates-unavailable')));
+    await tester.pumpAndSettle();
+    expect(openedSync, isTrue);
   });
 }
 

@@ -35,6 +35,7 @@ import 'package:frequencia_ufmg/data/python_overview_repository.dart';
 import 'package:frequencia_ufmg/data/ufmg_sync_schedule.dart';
 import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/courses/course_page.dart';
+import 'package:frequencia_ufmg/features/attendance/attendance_page.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 
@@ -3303,7 +3304,7 @@ void main() {
       );
       final courseRepository = _FakeCourseRepository(courses: [course]);
       final sessionRepository = _FakeSessionRepository({
-        'course-1': [_session('session-1', DateTime.utc(2026, 9, 28, 12))],
+        'course-1': [_session('session-1', DateTime.utc(2026, 9, 26, 12))],
       });
       final logger = _RecordingAppLogger();
 
@@ -3334,12 +3335,67 @@ void main() {
       expect(logger.events, contains('academic_overview_fallback_succeeded'));
       sessionRepository.listedCourseIds.clear();
 
+      await tester.tap(find.byKey(const Key('pending-center-open')));
+      await tester.pumpAndSettle();
+      final attendanceKey = const Key(
+        'pending-center-attendance-course-1-session-1',
+      );
+      expect(find.byKey(attendanceKey), findsOneWidget);
+      await tester.tap(find.byKey(attendanceKey));
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendancePage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
       await tester.tap(find.byKey(const Key('nav-general-calendar')));
       await tester.pumpAndSettle();
 
       expect(sessionRepository.listedCourseIds, contains('course-1'));
     },
   );
+
+  testWidgets('Avisos shows a retry when fallback session reads fail', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'POO',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final sessionRepository = _FakeSessionRepository()
+      ..listError = StateError('temporary read failure');
+
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: sessionRepository,
+          overviewRepository: _FailingOverviewRepository(),
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('pending-center-sessions-error')),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+    expect(sessionRepository.listedCourseIds.length, greaterThanOrEqualTo(2));
+  });
 
   testWidgets('alerts about unresolved attendance from an earlier day', (
     tester,
