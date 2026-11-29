@@ -33,6 +33,9 @@ MAX_EVENTS = 500
 MAX_MONTHS = 12
 MAX_COURSES = 50
 MAX_CANDIDATES = 500
+MOBILE_COURSE_INDEX_PAGE_SIZE = 100
+MOBILE_COURSE_INDEX_MAX_OFFSET = 10_000
+MOBILE_COURSE_INDEX_MAX_PAGES = MOBILE_COURSE_INDEX_MAX_OFFSET // MOBILE_COURSE_INDEX_PAGE_SIZE + 1
 MAX_DIARIO_BYTES = 20 * 1_048_576
 MOODLE_ORIGIN = "https://virtual.ufmg.br"
 # Per-sync in-memory memo bounds.  One client instance serves one authenticated
@@ -439,19 +442,51 @@ class MoodleStructuredDatesClient:
         """Discover the same material/activity indexes without a UFMG SSO session."""
         _validate_mobile_service_token(webservice_token)
         codes = _validate_course_codes(webservice_token, course_codes)
-        enrolled, payload = self._webservice_json(
-            webservice_token,
-            term=term,
-            function="core_course_get_enrolled_courses_by_timeline_classification",
-            args={"classification": "all", "limit": 100, "offset": 0, "sort": "fullname ASC"},
-        )
-        courses = _parse_webservice_course_index(enrolled)
+        courses_by_id: dict[int, dict[str, object]] = {}
+        offset = 0
+        page_count = 0
+        response_bytes = 0
+        while True:
+            if page_count >= MOBILE_COURSE_INDEX_MAX_PAGES:
+                raise InvalidMoodleResponse("mobile_course_index_page_limit")
+            enrolled, payload = self._webservice_json(
+                webservice_token,
+                term=term,
+                function="core_course_get_enrolled_courses_by_timeline_classification",
+                args={
+                    "classification": "all",
+                    "limit": MOBILE_COURSE_INDEX_PAGE_SIZE,
+                    "offset": offset,
+                    "sort": "fullname ASC",
+                },
+            )
+            page_courses, next_offset = _parse_webservice_course_index(
+                enrolled,
+                offset=offset,
+                limit=MOBILE_COURSE_INDEX_PAGE_SIZE,
+            )
+            page_count += 1
+            response_bytes += len(payload)
+            for course in page_courses:
+                course_id = cast(int, course["id"])
+                previous = courses_by_id.get(course_id)
+                if previous is not None and previous != course:
+                    raise InvalidMoodleResponse("mobile_course_index_conflict")
+                courses_by_id[course_id] = course
+            # Moodle's nextoffset is offset + processed courses, even on its
+            # final nonempty page. A short page proves Moodle exhausted the
+            # course list; a full page must advance and is fetched again.
+            if len(page_courses) < MOBILE_COURSE_INDEX_PAGE_SIZE:
+                break
+            offset = next_offset
+        courses = [courses_by_id[course_id] for course_id in sorted(courses_by_id)]
         _emit(
             self._telemetry,
             "moodle_mobile_course_index",
             {
                 "term": term,
-                "response_bytes": len(payload),
+                "response_bytes": response_bytes,
+                "page_count": page_count,
                 "enrolled_count": len(courses),
                 "requested_course_count": len(codes),
                 "consumer": "course_linking_and_material_catalog",
@@ -521,6 +556,7 @@ class MoodleStructuredDatesClient:
 
         candidate_total = 0
         for code, course, origin in matched:
+            results[code].setdefault("activity_candidates", [])
             state = states[int(str(course["id"]))]
             for view in ("materials", "activities"):
                 for candidate in state[view]:
@@ -2364,21 +2400,24 @@ def _parse_course_list(payload: bytes) -> list[dict[str, object]]:
     return [courses[course_id] for course_id in sorted(courses)]
 
 
-def _parse_webservice_course_index(value: object) -> list[dict[str, object]]:
-    """Normalize Moodle's token endpoint course index to the SAML index shape."""
+def _parse_webservice_course_index(
+    value: object, *, offset: int = 0, limit: int = MOBILE_COURSE_INDEX_PAGE_SIZE
+) -> tuple[list[dict[str, object]], int]:
+    """Normalize one Moodle token course-index page and return its next offset."""
     if not isinstance(value, dict):
         raise InvalidMoodleResponse("mobile_course_index_shape")
     raw_courses = value.get("courses")
     next_offset = value.get("nextoffset")
     if (
         not isinstance(raw_courses, list)
-        or len(raw_courses) > 100
+        or not 1 <= limit <= MOBILE_COURSE_INDEX_PAGE_SIZE
+        or len(raw_courses) > limit
         or type(next_offset) is not int
-        or next_offset < 0
-        or next_offset > 10_000
+        or not 0 <= offset <= MOBILE_COURSE_INDEX_MAX_OFFSET
+        or not offset <= next_offset <= MOBILE_COURSE_INDEX_MAX_OFFSET
     ):
         raise InvalidMoodleResponse("mobile_course_index_fields")
-    if next_offset != 0:
+    if len(raw_courses) == limit and next_offset <= offset:
         raise InvalidMoodleResponse("mobile_course_index_truncated")
     courses: dict[int, dict[str, object]] = {}
     for raw in raw_courses:
@@ -2399,7 +2438,7 @@ def _parse_webservice_course_index(value: object) -> list[dict[str, object]]:
         if previous is not None and previous != course:
             raise InvalidMoodleResponse("mobile_course_index_conflict")
         courses[course_id] = course
-    return [courses[course_id] for course_id in sorted(courses)]
+    return [courses[course_id] for course_id in sorted(courses)], next_offset
 
 
 def _course_matches(code: str, course: dict[str, object]) -> bool:

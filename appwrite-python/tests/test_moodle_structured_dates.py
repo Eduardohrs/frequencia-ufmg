@@ -236,7 +236,7 @@ def test_mobile_discovery_matches_saml_candidate_shape() -> None:
             {"id": 3701, "shortname": "DCC203", "fullname": "DCC203 POO"},
             {"id": 3702, "shortname": "DCC203 METATURMA", "fullname": "DCC203 METATURMA"},
         ],
-        "nextoffset": 0,
+        "nextoffset": 2,
     }
     sections = [
         {
@@ -287,6 +287,8 @@ def test_mobile_discovery_matches_saml_candidate_shape() -> None:
         "core_course_get_contents",
         "core_course_get_contents",
     ]
+    assert parse_qs(opener.requests[0][0].data.decode())["offset"] == ["0"]
+    assert parse_qs(opener.requests[0][0].data.decode())["limit"] == ["100"]
 
 
 def test_mobile_discovery_rejects_upstream_revoked_token() -> None:
@@ -363,7 +365,6 @@ def test_mobile_discovery_candidate_parser_rejects_conflicts_and_bad_course_inde
     [
         (None, "mobile_course_index_shape"),
         ({"courses": [None], "nextoffset": 0}, "mobile_course_index_item"),
-        ({"courses": [], "nextoffset": 100}, "mobile_course_index_truncated"),
         (
             {"courses": [{"id": 0, "shortname": "X", "fullname": "X"}], "nextoffset": 0},
             "mobile_course_index_course",
@@ -384,6 +385,145 @@ def test_mobile_course_index_rejects_invalid_shapes(value: object, reason: str) 
     with pytest.raises(InvalidMoodleResponse) as error:
         _parse_webservice_course_index(value)
     assert error.value.reason == reason
+
+
+def test_mobile_course_index_rejects_full_page_without_advancing() -> None:
+    with pytest.raises(InvalidMoodleResponse) as error:
+        _parse_webservice_course_index(
+            {"courses": [{"id": 1, "shortname": "X", "fullname": "X"}], "nextoffset": 0},
+            limit=1,
+        )
+    assert error.value.reason == "mobile_course_index_truncated"
+
+
+def test_mobile_discovery_paginates_full_course_index_and_accepts_final_positive_offset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    monkeypatch.setattr(module, "MOBILE_COURSE_INDEX_PAGE_SIZE", 2)
+    pages = [
+        {
+            "courses": [
+                {"id": 1, "shortname": "AAA1", "fullname": "A"},
+                {"id": 2, "shortname": "BBB2", "fullname": "B"},
+            ],
+            "nextoffset": 2,
+        },
+        {
+            "courses": [
+                {"id": 3, "shortname": "CCC3", "fullname": "C"},
+                {"id": 1, "shortname": "AAA1", "fullname": "A"},
+            ],
+            "nextoffset": 4,
+        },
+    ]
+    opener = _Opener(
+        [
+            _Response(json.dumps(page).encode(), endpoint, content_type="application/json")
+            for page in pages
+        ]
+        + [
+            _Response(
+                b'{"courses":[],"nextoffset":4}', endpoint, content_type="application/json"
+            ),
+            _Response(b"[]", endpoint, content_type="application/json"),
+        ]
+    )
+
+    result = MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+        "T" * 32, term="2026-2", course_codes=["CCC3"]
+    )
+
+    assert result == [
+        {
+            "course_code": "CCC3",
+            "moodle_course_id": "3",
+            "status": "empty",
+            "candidates": [],
+            "activity_candidates": [],
+        }
+    ]
+    assert [parse_qs(request.data.decode())["offset"] for request, _ in opener.requests[:3]] == [
+        ["0"],
+        ["2"],
+        ["4"],
+    ]
+    assert len(opener.requests) == 4
+
+
+def test_mobile_discovery_rejects_conflicting_courses_across_index_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    monkeypatch.setattr(module, "MOBILE_COURSE_INDEX_PAGE_SIZE", 2)
+    opener = _Opener(
+        [
+            _Response(
+                json.dumps(
+                    {
+                        "courses": [
+                            {"id": 1, "shortname": "AAA1", "fullname": "A"},
+                            {"id": 2, "shortname": "BBB2", "fullname": "B"},
+                        ],
+                        "nextoffset": 2,
+                    }
+                ).encode(),
+                endpoint,
+                content_type="application/json",
+            ),
+            _Response(
+                b'{"courses":[{"id":1,"shortname":"AAA1","fullname":"Changed"}],"nextoffset":3}',
+                endpoint,
+                content_type="application/json",
+            ),
+        ]
+    )
+
+    with pytest.raises(InvalidMoodleResponse) as error:
+        MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+            "T" * 32, term="2026-2", course_codes=["AAA1"]
+        )
+
+    assert error.value.reason == "mobile_course_index_conflict"
+    assert len(opener.requests) == 2
+
+
+def test_mobile_discovery_stops_at_the_course_index_page_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    monkeypatch.setattr(module, "MOBILE_COURSE_INDEX_PAGE_SIZE", 1)
+    monkeypatch.setattr(module, "MOBILE_COURSE_INDEX_MAX_PAGES", 1)
+    opener = _Opener(
+        [
+            _Response(
+                b'{"courses":[{"id":1,"shortname":"AAA1","fullname":"A"}],"nextoffset":1}',
+                endpoint,
+                content_type="application/json",
+            )
+        ]
+    )
+
+    with pytest.raises(InvalidMoodleResponse) as error:
+        MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+            "T" * 32, term="2026-2", course_codes=["AAA1"]
+        )
+
+    assert error.value.reason == "mobile_course_index_page_limit"
+    assert len(opener.requests) == 1
+
+
+def test_mobile_course_index_accepts_final_page_with_positive_nextoffset() -> None:
+    courses, next_offset = _parse_webservice_course_index(
+        {
+            "courses": [{"id": 3701, "shortname": "DCC203", "fullname": "POO"}],
+            "nextoffset": 12,
+        },
+        offset=0,
+        limit=100,
+    )
+    assert courses == [{"id": 3701, "shortname": "DCC203", "fullname": "POO"}]
+    assert next_offset == 12
 
 
 @pytest.mark.parametrize(
