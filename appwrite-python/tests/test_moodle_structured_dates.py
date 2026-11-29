@@ -112,7 +112,9 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
             content_type="application/json",
         ),
         _Response(
-            json.dumps([{"id": 3701, "fullname": "Private course"}]).encode(),
+            json.dumps(
+                {"courses": [{"id": 3701, "fullname": "Private course"}], "nextoffset": 0}
+            ).encode(),
             endpoint,
             content_type="application/json",
         ),
@@ -289,7 +291,11 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
             endpoint,
             content_type="application/json",
         ),
-        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"courses": [], "nextoffset": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
         _Response(
             json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
             endpoint,
@@ -317,7 +323,9 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
     malformed_updates_responses = [
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
         _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
-        _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"courses": None}).encode(), endpoint, content_type="application/json"
+        ),
         _Response(
             json.dumps({"not": "sections"}).encode(), endpoint, content_type="application/json"
         ),
@@ -354,13 +362,16 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
         now=1_800_000_000,
     )
     assert malformed_updates["course_updates"]["changed_module_count"] == 0
+    assert malformed_updates["sync_course_list"]["reason"] == "unexpected_response_shape"
     assert "event_count" not in malformed_updates["calendar_action_events"]
 
     failed_updates_responses = [
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
         _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
         _Response(
-            json.dumps({"not": "a list"}).encode(), endpoint, content_type="application/json"
+            json.dumps({"exception": "moodle_exception", "errorcode": "invalidtoken"}).encode(),
+            endpoint,
+            content_type="application/json",
         ),
         _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
         _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),

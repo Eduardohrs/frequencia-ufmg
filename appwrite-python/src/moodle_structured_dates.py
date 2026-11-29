@@ -695,7 +695,7 @@ class MoodleStructuredDatesClient:
             courses_result["course_count"] = len(courses)
         results["enrolled_courses"] = courses_result
 
-        sync_courses, sync_courses_result = call(
+        sync_course_response, sync_courses_result = call(
             "core_course_get_enrolled_courses_by_timeline_classification",
             {
                 "classification": "all",
@@ -704,8 +704,16 @@ class MoodleStructuredDatesClient:
                 "sort": "fullname ASC",
             },
         )
+        sync_courses = (
+            sync_course_response.get("courses")
+            if isinstance(sync_course_response, dict)
+            else None
+        )
         if isinstance(sync_courses, list):
             sync_courses_result["course_count"] = len(sync_courses)
+        elif sync_courses_result["ok"]:
+            sync_courses_result["ok"] = False
+            sync_courses_result["reason"] = "unexpected_response_shape"
         results["sync_course_list"] = sync_courses_result
 
         candidate_courses = sync_courses if isinstance(sync_courses, list) else courses
