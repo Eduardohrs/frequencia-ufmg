@@ -1648,6 +1648,7 @@ def test_moodle_material_files_route_returns_authentication_rejection(
     ("error", "status", "code"),
     [
         (MoodleAuthorizationRequired(), 401, "moodle_authorization_required"),
+        (UFMGReauthenticationRequired(), 401, "ufmg_reauthentication_required"),
         (MoodleUnavailable(), 503, "moodle_unavailable"),
         (InvalidMoodleResponse("module_file_url"), 502, "moodle_response_invalid"),
         (MoodleTokenStoreUnavailable(), 503, "moodle_token_store_unavailable"),

@@ -1676,6 +1676,8 @@ def _moodle_material_files(context: Any, origin: str | None) -> Any:
         )
     except MoodleAuthorizationRequired:
         return _ufmg_session_error(context, origin, "moodle_authorization_required", 401)
+    except UFMGReauthenticationRequired:
+        return _ufmg_session_error(context, origin, "ufmg_reauthentication_required", 401)
     except MoodleUnavailable:
         return _ufmg_session_error(context, origin, "moodle_unavailable", 503)
     except InvalidMoodleResponse as error:
