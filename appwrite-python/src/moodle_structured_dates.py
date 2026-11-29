@@ -717,10 +717,16 @@ class MoodleStructuredDatesClient:
             if isinstance(updates, dict):
                 instances = updates.get("instances")
                 updates_result["changed_module_count"] = (
-                    sum(
-                        len(item.get("updates", []))
-                        for item in instances
-                        if isinstance(item, dict) and isinstance(item.get("updates"), list)
+                    len(
+                        {
+                            item.get("id")
+                            for item in instances
+                            if isinstance(item, dict)
+                            and type(item.get("id")) is int
+                            and item["id"] > 0
+                            and isinstance(item.get("updates"), list)
+                            and item["updates"]
+                        }
                     )
                     if isinstance(instances, list)
                     else 0
@@ -742,8 +748,8 @@ class MoodleStructuredDatesClient:
                 "limittononsuspendedevents": 1,
             },
         )
-        if isinstance(events, list):
-            events_result["event_count"] = len(events)
+        if isinstance(events, dict) and isinstance(events.get("events"), list):
+            events_result["event_count"] = len(events["events"])
         results["calendar_action_events"] = events_result
         return results
 

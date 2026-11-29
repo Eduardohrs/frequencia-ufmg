@@ -112,12 +112,23 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
             content_type="application/json",
         ),
         _Response(
-            json.dumps({"instances": [{"updates": [{"name": "assign"}]}]}).encode(),
+            json.dumps(
+                {
+                    "instances": [
+                        {
+                            "id": 41,
+                            "updates": [{"name": "configuration"}, {"name": "completion"}],
+                        }
+                    ]
+                }
+            ).encode(),
             endpoint,
             content_type="application/json",
         ),
         _Response(
-            json.dumps([{"name": "Private event"}]).encode(),
+            json.dumps(
+                {"events": [{"name": "Private event"}], "firstid": 9, "lastid": 9}
+            ).encode(),
             endpoint,
             content_type="application/json",
         ),
@@ -217,7 +228,9 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
             content_type="application/json",
         ),
         _Response(
-            json.dumps({"not": "a list"}).encode(), endpoint, content_type="application/json"
+            json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
+            endpoint,
+            content_type="application/json",
         ),
     ]
     empty_catalog = MoodleStructuredDatesClient(
@@ -230,7 +243,7 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
     assert empty_catalog["enrolled_courses"]["ok"] is False
     assert empty_catalog["course_updates"]["reason"] == "no_enrolled_course_to_probe"
     assert empty_catalog["calendar_action_events"]["ok"] is True
-    assert "event_count" not in empty_catalog["calendar_action_events"]
+    assert empty_catalog["calendar_action_events"]["event_count"] == 0
 
     malformed_updates_responses = [
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
@@ -238,7 +251,11 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
         _Response(
             json.dumps({"instances": None}).encode(), endpoint, content_type="application/json"
         ),
-        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"events": None, "firstid": 0, "lastid": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
     ]
     malformed_updates = MoodleStructuredDatesClient(
         opener=_Opener(malformed_updates_responses)
@@ -248,7 +265,7 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
         now=1_800_000_000,
     )
     assert malformed_updates["course_updates"]["changed_module_count"] == 0
-    assert malformed_updates["calendar_action_events"]["event_count"] == 0
+    assert "event_count" not in malformed_updates["calendar_action_events"]
 
     failed_updates_responses = [
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
@@ -258,7 +275,11 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
             endpoint,
             content_type="application/json",
         ),
-        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
     ]
     failed_updates = MoodleStructuredDatesClient(
         opener=_Opener(failed_updates_responses)
