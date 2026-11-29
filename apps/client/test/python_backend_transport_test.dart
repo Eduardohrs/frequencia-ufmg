@@ -872,6 +872,36 @@ void main() {
     },
   );
 
+  test('parses a UFMG session with an upstream-issued expiry', () async {
+    final transport = PythonBackendTransport(
+      endpoint: Uri.parse('https://backend.example'),
+      tokens: _Tokens(),
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'connected': true,
+            'created_at': 1000,
+            'expires_at': 5000,
+            'age_seconds': 120,
+            'upstream_expiry_known': true,
+            'reauthentication_required': false,
+          }),
+          200,
+        ),
+      ),
+    );
+
+    final status = await transport.getUFMGSessionStatus();
+
+    expect(status.connected, isTrue);
+    expect(status.ageSeconds, 120);
+    expect(status.upstreamExpiryKnown, isTrue);
+    expect(
+      status.expiresAt,
+      DateTime.fromMillisecondsSinceEpoch(5000000, isUtc: true),
+    );
+  });
+
   test(
     'loads, connects, and disconnects the UFMG session without echoing credentials',
     () async {
@@ -1375,6 +1405,52 @@ void main() {
       expect(result.webserviceTokenIssued, isFalse);
     },
   );
+
+  test('rejects inconsistent Moodle credential lifetime metadata', () async {
+    for (final metadata in [
+      {
+        'credential_first_seen_at': 2000,
+        'credential_age_seconds': 10,
+        'credential_expiry_known': true,
+        'credential_expires_at': 1999,
+      },
+      {
+        'credential_first_seen_at': 2000,
+        'credential_age_seconds': 10,
+        'credential_expiry_known': false,
+        'credential_expires_at': 3000,
+      },
+    ]) {
+      final transport = PythonBackendTransport(
+        endpoint: Uri.parse('https://backend.example'),
+        tokens: _Tokens(),
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'term': '2026-2',
+              'direct_download_supported': true,
+              'download_files': true,
+              'private_file_access': true,
+              'webservice_token_issued': false,
+              ...metadata,
+            }),
+            200,
+          ),
+        ),
+      );
+
+      await expectLater(
+        transport.probeMoodleMobileCapabilities(),
+        throwsA(
+          isA<PythonBackendException>().having(
+            (error) => error.code,
+            'code',
+            PythonBackendError.invalidResponse,
+          ),
+        ),
+      );
+    }
+  });
 
   test('synchronizes Moodle stages through one bounded contract', () async {
     late http.Request captured;
