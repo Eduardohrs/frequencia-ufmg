@@ -79,14 +79,14 @@ def _replace_encrypted_payload(row: dict[str, Any], payload: object) -> None:
     ).decode()
 
 
-def test_save_encrypts_one_short_lived_session_without_pii() -> None:
+def test_save_encrypts_session_without_inventing_an_upstream_expiry() -> None:
     tables = FakeTables()
     store = _store(tables)
 
     session = store.save("private-firebase-uid", "private-ltpa-token", now=1_000)
 
     assert session.created_at == 1_000
-    assert session.expires_at == 1_000 + 9 * 60 * 60
+    assert session.expires_at is None
     assert not hasattr(session, "token")
     assert len(tables.rows) == 1
     row_id, row = next(iter(tables.rows.items()))
@@ -95,11 +95,11 @@ def test_save_encrypts_one_short_lived_session_without_pii() -> None:
     assert "private-firebase-uid" not in serialized
     assert "private-ltpa-token" not in serialized
     assert row == {
-        "schema_version": 1,
+        "schema_version": 2,
         "key_version": 2,
         "nonce": "bm5ubm5ubm5ubm5u",
         "ciphertext": row["ciphertext"],
-        "expires_at": 33_400,
+        "expires_at": 0,
         "updated_at": 1_000,
     }
     assert tables.calls[0][2]["permissions"] == []
@@ -141,16 +141,47 @@ def test_old_key_remains_readable_during_rotation() -> None:
     assert restored.token == "old-token"
 
 
-def test_expired_session_is_deleted_and_requires_reauthentication() -> None:
+def test_session_remains_usable_after_the_old_nine_hour_app_cap() -> None:
     tables = FakeTables()
     store = _store(tables)
     store.save("owner", "session-token", now=1_000)
 
-    with pytest.raises(UFMGReauthenticationRequired):
-        store.load("owner", now=33_400)
+    loaded = store.load("owner", now=33_400)
+    assert loaded is not None and loaded.token == "session-token"
+    assert loaded.expires_at is None
+    assert [call[0] for call in tables.calls].count("delete") == 0
 
+
+def test_known_upstream_expiry_is_enforced() -> None:
+    tables = FakeTables()
+    store = _store(tables)
+    store.save("owner", "session-token", now=1_000, upstream_expires_at=2_000)
+
+    with pytest.raises(UFMGReauthenticationRequired):
+        store.load("owner", now=2_000)
     assert tables.rows == {}
-    assert tables.calls[-1][0] == "delete"
+
+
+def test_legacy_nine_hour_row_is_read_after_its_local_expiry() -> None:
+    tables = FakeTables()
+    store = _store(tables)
+    store.save("owner", "session-token", now=1_000)
+    row = next(iter(tables.rows.values()))
+    row["schema_version"] = 1
+    row["expires_at"] = 33_400
+    _replace_encrypted_payload(
+        row,
+        {
+            "schema_version": 1,
+            "token": "session-token",
+            "created_at": 1_000,
+            "expires_at": 33_400,
+        },
+    )
+
+    loaded = store.load("owner", now=40_000)
+    assert loaded is not None and loaded.token == "session-token"
+    assert loaded.expires_at is None
 
 
 @pytest.mark.parametrize("field", ["nonce", "ciphertext", "expires_at", "key_version"])
@@ -172,7 +203,7 @@ def test_tampered_or_malformed_session_fails_closed_and_is_removed(field: str) -
     "mutation",
     [
         lambda row: row.update({"unexpected": True}),
-        lambda row: row.update({"schema_version": 2}),
+        lambda row: row.update({"schema_version": 3}),
         lambda row: row.update({"nonce": 12}),
     ],
 )
@@ -193,7 +224,7 @@ def test_malformed_envelopes_require_reauthentication(mutation: Any) -> None:
     [
         {"unexpected": True},
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "token": "session-token",
             "created_at": 1_000,
             "expires_at": 33_400,
@@ -228,6 +259,65 @@ def test_malformed_decrypted_payloads_require_reauthentication(payload: object) 
         store.load("owner", now=1_001)
 
     assert tables.rows == {}
+
+
+@pytest.mark.parametrize(
+    ("row_schema", "row_expiry", "payload"),
+    [
+        (1, 33_400, {"schema_version": 1, "created_at": 1_000}),
+        (
+            1,
+            33_400,
+            {
+                "schema_version": 1,
+                "token": "session-token",
+                "created_at": 1_000,
+                "expires_at": 33_399,
+            },
+        ),
+        (2, 0, {"schema_version": 2, "created_at": 1_000}),
+        (
+            2,
+            0,
+            {
+                "schema_version": 1,
+                "token": "session-token",
+                "created_at": 1_000,
+                "expires_at": None,
+            },
+        ),
+    ],
+)
+def test_schema_versions_reject_mismatched_envelope_and_payload(
+    row_schema: int, row_expiry: int, payload: object
+) -> None:
+    tables = FakeTables()
+    store = _store(tables)
+    store.save("owner", "session-token", now=1_000)
+    row = next(iter(tables.rows.values()))
+    row["schema_version"] = row_schema
+    row["expires_at"] = row_expiry
+    _replace_encrypted_payload(row, payload)
+
+    with pytest.raises(UFMGReauthenticationRequired):
+        store.load("owner", now=1_001)
+    assert tables.rows == {}
+
+
+def test_non_integer_persisted_expiry_is_rejected() -> None:
+    tables = FakeTables()
+    store = _store(tables)
+    store.save("owner", "session-token", now=1_000)
+    next(iter(tables.rows.values()))["expires_at"] = "unknown"
+
+    with pytest.raises(UFMGReauthenticationRequired):
+        store.load("owner", now=1_001)
+    assert tables.rows == {}
+
+
+def test_rejects_expiry_not_after_issue_time() -> None:
+    with pytest.raises(InvalidUFMGSession):
+        _store(FakeTables()).save("owner", "session-token", now=1_000, upstream_expires_at=1_000)
 
 
 def test_missing_session_and_idempotent_delete_do_not_fail() -> None:

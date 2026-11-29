@@ -2287,8 +2287,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         child: ListTile(
           leading: Icon(connected ? Icons.link : Icons.link_off),
           title: Text(connected ? 'UFMG conectada' : 'Sua sessão expirou'),
-          subtitle: connected && status?.expiresAt != null
-              ? Text('Válida até ${_formattedExpiry(status!.expiresAt!)}')
+          subtitle: connected && status?.ageSeconds != null
+              ? Text(_formattedCredentialAge(status!.ageSeconds!))
               : null,
         ),
       );
@@ -2843,10 +2843,21 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   String get connectedLabel =>
       _showReconnectForm ? 'Renovar conexão' : 'Conectar';
 
-  String _formattedExpiry(DateTime expiry) {
-    final local = expiry.toLocal();
-    return '${MaterialLocalizations.of(context).formatMediumDate(local)} às '
-        '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+  String _formattedCredentialAge(int ageSeconds) {
+    if (ageSeconds < 60) return 'Conectada há menos de 1 min';
+    if (ageSeconds < 3600) {
+      final minutes = ageSeconds ~/ 60;
+      return 'Conectada há $minutes ${minutes == 1 ? 'min' : 'min'}';
+    }
+    final hours = ageSeconds ~/ 3600;
+    final minutes = (ageSeconds % 3600) ~/ 60;
+    if (hours < 24) {
+      return minutes == 0
+          ? 'Conectada há $hours h'
+          : 'Conectada há $hours h $minutes min';
+    }
+    final days = ageSeconds ~/ 86400;
+    return 'Conectada há $days ${days == 1 ? 'dia' : 'dias'}';
   }
 
   static IconData _contentIcon(String kind) => switch (kind) {

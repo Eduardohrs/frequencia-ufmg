@@ -20,7 +20,7 @@ class _Content(Protocol):
 
 
 class _Capabilities(Protocol):
-    def probe(self, user_id: str, *, now: int) -> dict[str, bool | str]: ...
+    def probe(self, user_id: str, *, now: int) -> dict[str, object]: ...
 
 
 class _SnapshotSync(Protocol):
@@ -135,9 +135,7 @@ class MoodleSyncService:
                     else 0
                 ),
                 "failed_courses": (
-                    activity_summary.get("failed", 0)
-                    if isinstance(activity_summary, dict)
-                    else 0
+                    activity_summary.get("failed", 0) if isinstance(activity_summary, dict) else 0
                 ),
                 "deduplication_key": "course_id+source_id+term",
                 "overlaps_calendar_fields": True,
@@ -183,7 +181,7 @@ class MoodleSyncService:
             "saml_connections": self._connection_count(),
         }
 
-    def _probe_capabilities(self, user_id: str, now: int) -> dict[str, bool | str] | None:
+    def _probe_capabilities(self, user_id: str, now: int) -> dict[str, object] | None:
         try:
             return self._timed(
                 "moodle_capability_probe",

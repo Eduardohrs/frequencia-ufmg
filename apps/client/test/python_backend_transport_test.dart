@@ -881,7 +881,9 @@ void main() {
           jsonEncode({
             'connected': true,
             'created_at': 900,
-            'expires_at': 33300,
+            'expires_at': null,
+            'age_seconds': 3600,
+            'upstream_expiry_known': false,
             'reauthentication_required': false,
           }),
           200,
@@ -890,7 +892,10 @@ void main() {
           jsonEncode({
             'connected': true,
             'created_at': 1000,
-            'expires_at': 33400,
+            'expires_at': null,
+            'age_seconds': 0,
+            'upstream_expiry_known': false,
+            'reauthentication_required': false,
           }),
           200,
         ),
@@ -914,11 +919,12 @@ void main() {
 
       expect(initial.connected, isTrue);
       expect(initial.reauthenticationRequired, isFalse);
+      expect(initial.expiresAt, isNull);
+      expect(initial.ageSeconds, 3600);
+      expect(initial.upstreamExpiryKnown, isFalse);
       expect(connected.connected, isTrue);
-      expect(
-        connected.expiresAt,
-        DateTime.fromMillisecondsSinceEpoch(33400000, isUtc: true),
-      );
+      expect(connected.expiresAt, isNull);
+      expect(connected.ageSeconds, 0);
       expect(disconnected.connected, isFalse);
       expect(requests.map((request) => request.method), [
         'GET',
@@ -1403,6 +1409,10 @@ void main() {
               'download_files': true,
               'private_file_access': true,
               'webservice_token_issued': false,
+              'credential_first_seen_at': 1790000000,
+              'credential_age_seconds': 1936000,
+              'credential_expiry_known': false,
+              'credential_expires_at': null,
             },
           }),
           200,
@@ -1417,6 +1427,10 @@ void main() {
     expect(result.candidateTotal, 8);
     expect(result.capabilities?.directDownloadSupported, isTrue);
     expect(result.capabilities?.webserviceTokenIssued, isFalse);
+    expect(result.capabilities?.credentialFirstSeenAt, 1790000000);
+    expect(result.capabilities?.credentialAgeSeconds, 1936000);
+    expect(result.capabilities?.credentialExpiryKnown, isFalse);
+    expect(result.capabilities?.credentialExpiresAt, isNull);
     expect(captured.method, 'POST');
     expect(captured.url.path, '/v1/ufmg/sync/moodle');
     expect(captured.body, '{}');

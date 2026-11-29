@@ -11,6 +11,7 @@ from moodle_token_store import (
     MoodleAuthorizationRequired,
     MoodleTokens,
     MoodleTokenStoreUnavailable,
+    credential_lifetime_fields,
 )
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
@@ -146,12 +147,17 @@ class MoodleContentDiscoveryService:
                         cast(_Tokens, self._tokens).delete_if_webservice_token_matches(
                             user_id, mobile_tokens.webservice_token
                         )
-                        mobile_tokens = None
                         _emit(
                             self._telemetry,
                             "moodle_mobile_discovery_unavailable",
-                            {"term": term, "stage": "course_discovery", "reason": "token_rejected"},
+                            {
+                                "term": term,
+                                "stage": "course_discovery",
+                                "reason": "token_rejected",
+                                **credential_lifetime_fields(mobile_tokens, now),
+                            },
                         )
+                        mobile_tokens = None
                     except (InvalidMoodleResponse, MoodleUnavailable) as error:
                         _emit(
                             self._telemetry,

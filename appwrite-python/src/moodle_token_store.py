@@ -15,10 +15,11 @@ from appwrite.exception import AppwriteException
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-TOKEN_LIFETIME_SECONDS = 180 * 24 * 60 * 60
 _MAX_TOKEN_LENGTH = 256
 _NONCE_BYTES = 12
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
+_LEGACY_SCHEMA_VERSION = 1
+_LEGACY_TOKEN_LIFETIME_SECONDS = 180 * 24 * 60 * 60
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[A-Za-z0-9]{16,256}")
 _TERM = re.compile(r"20[2-9][0-9]-[12]")
@@ -41,14 +42,25 @@ class MoodleTokens:
     webservice_token: str
     private_token: str
     term: str
-    created_at: int
-    expires_at: int
+    first_seen_at: int
+    expires_at: int | None
+
+
+def credential_lifetime_fields(tokens: MoodleTokens, observed_at: int) -> dict[str, object]:
+    """Describe token age without disclosing token material."""
+    return {
+        "credential_first_seen_at": tokens.first_seen_at,
+        "credential_age_seconds": max(0, observed_at - tokens.first_seen_at),
+        "credential_expiry_known": tokens.expires_at is not None,
+        "credential_expires_at": tokens.expires_at,
+        "credential_observed_at": observed_at,
+    }
 
 
 @dataclass(frozen=True)
 class MoodleTokenMetadata:
-    created_at: int
-    expires_at: int
+    first_seen_at: int
+    expires_at: int | None
 
 
 @dataclass(frozen=True)
@@ -56,7 +68,7 @@ class _EncryptedMoodleTokens:
     key_version: int
     nonce: str
     ciphertext: str
-    expires_at: int
+    expires_at: int | None
     updated_at: int
 
     def to_row(self) -> dict[str, object]:
@@ -65,7 +77,8 @@ class _EncryptedMoodleTokens:
             "key_version": self.key_version,
             "nonce": self.nonce,
             "ciphertext": self.ciphertext,
-            "expires_at": self.expires_at,
+            # The Appwrite integer column uses zero to represent unknown.
+            "expires_at": self.expires_at or 0,
             "updated_at": self.updated_at,
         }
 
@@ -99,17 +112,18 @@ class MoodleTokenCipher:
         private_token: str,
         term: str,
         now: int,
+        upstream_expires_at: int | None = None,
     ) -> _EncryptedMoodleTokens:
         _validate(user_id, webservice_token, private_token, term, now)
-        expires_at = now + TOKEN_LIFETIME_SECONDS
+        _validate_expiry(upstream_expires_at, now)
         plaintext = json.dumps(
             {
                 "schema_version": _SCHEMA_VERSION,
                 "webservice_token": webservice_token,
                 "private_token": private_token,
                 "term": term,
-                "created_at": now,
-                "expires_at": expires_at,
+                "first_seen_at": now,
+                "expires_at": upstream_expires_at,
             },
             separators=(",", ":"),
             sort_keys=True,
@@ -126,7 +140,7 @@ class MoodleTokenCipher:
             key_version=self._active_version,
             nonce=_encode(nonce),
             ciphertext=_encode(ciphertext),
-            expires_at=expires_at,
+            expires_at=upstream_expires_at,
             updated_at=now,
         )
 
@@ -141,13 +155,17 @@ class MoodleTokenCipher:
                 "updated_at",
             }:
                 raise ValueError
-            if row["schema_version"] != _SCHEMA_VERSION:
+            schema_version = row["schema_version"]
+            if type(schema_version) is not int or schema_version not in {
+                _LEGACY_SCHEMA_VERSION,
+                _SCHEMA_VERSION,
+            }:
                 raise ValueError
             key_version = row["key_version"]
-            expires_at = row["expires_at"]
+            row_expires_at = row["expires_at"]
             if type(key_version) is not int or key_version not in self._keys:
                 raise ValueError
-            if type(expires_at) is not int or expires_at <= now:
+            if type(row_expires_at) is not int:
                 raise ValueError
             nonce = _decode(_string(row["nonce"]))
             plaintext = AESGCM(self._keys[key_version]).decrypt(
@@ -156,45 +174,71 @@ class MoodleTokenCipher:
                 _associated_data(user_id),
             )
             payload = json.loads(plaintext)
-            if set(payload) != {
-                "schema_version",
-                "webservice_token",
-                "private_token",
-                "term",
-                "created_at",
-                "expires_at",
-            }:
-                raise ValueError
-            created_at = payload["created_at"]
-            if (
-                payload["schema_version"] != _SCHEMA_VERSION
-                or payload["expires_at"] != expires_at
-                or type(created_at) is not int
-                or created_at + TOKEN_LIFETIME_SECONDS != expires_at
-            ):
+            if schema_version == _LEGACY_SCHEMA_VERSION:
+                if set(payload) != {
+                    "schema_version",
+                    "webservice_token",
+                    "private_token",
+                    "term",
+                    "created_at",
+                    "expires_at",
+                }:
+                    raise ValueError
+                legacy_expiry = payload["expires_at"]
+                first_seen_at = payload["created_at"]
+                if (
+                    type(first_seen_at) is not int
+                    or first_seen_at < 0
+                    or type(legacy_expiry) is not int
+                    or legacy_expiry != row_expires_at
+                    or first_seen_at + _LEGACY_TOKEN_LIFETIME_SECONDS != legacy_expiry
+                ):
+                    raise ValueError
+                upstream_expires_at = None
+            else:
+                if set(payload) != {
+                    "schema_version",
+                    "webservice_token",
+                    "private_token",
+                    "term",
+                    "first_seen_at",
+                    "expires_at",
+                }:
+                    raise ValueError
+                first_seen_at = payload["first_seen_at"]
+                if type(first_seen_at) is not int or first_seen_at < 0:
+                    raise ValueError
+                upstream_expires_at = payload["expires_at"]
+                if row_expires_at != (upstream_expires_at or 0):
+                    raise ValueError
+                _validate_expiry(upstream_expires_at, first_seen_at)
+            if payload["schema_version"] != schema_version:
                 raise ValueError
             _validate(
                 user_id,
                 payload["webservice_token"],
                 payload["private_token"],
                 payload["term"],
-                created_at,
+                first_seen_at,
             )
         except (
             InvalidTag,
             InvalidMoodleTokens,
             UnicodeDecodeError,
             json.JSONDecodeError,
+            KeyError,
             TypeError,
             ValueError,
         ):
             raise MoodleAuthorizationRequired("Moodle authorization required") from None
+        if upstream_expires_at is not None and upstream_expires_at <= now:
+            raise MoodleAuthorizationRequired("Moodle authorization required")
         return MoodleTokens(
             webservice_token=payload["webservice_token"],
             private_token=payload["private_token"],
             term=payload["term"],
-            created_at=created_at,
-            expires_at=expires_at,
+            first_seen_at=first_seen_at,
+            expires_at=upstream_expires_at,
         )
 
 
@@ -226,6 +270,7 @@ class AppwriteMoodleTokenStore:
         private_token: str,
         term: str,
         now: int,
+        upstream_expires_at: int | None = None,
     ) -> MoodleTokenMetadata:
         encrypted = self._cipher.seal(
             user_id,
@@ -233,6 +278,7 @@ class AppwriteMoodleTokenStore:
             private_token=private_token,
             term=term,
             now=now,
+            upstream_expires_at=upstream_expires_at,
         )
         try:
             self._tables.upsert_row(
@@ -294,7 +340,7 @@ class RequestCachedMoodleTokenStore:
         with self._lock:
             if user_id in self._cache:
                 cached = self._cache[user_id]
-                if cached is None or cached.expires_at > now:
+                if cached is None or cached.expires_at is None or cached.expires_at > now:
                     return cached
             loaded = self._store.load(user_id, now=now)
             self._cache[user_id] = loaded
@@ -308,6 +354,7 @@ class RequestCachedMoodleTokenStore:
         private_token: str,
         term: str,
         now: int,
+        upstream_expires_at: int | None = None,
     ) -> MoodleTokenMetadata:
         with self._lock:
             metadata = self._store.save(
@@ -316,12 +363,13 @@ class RequestCachedMoodleTokenStore:
                 private_token=private_token,
                 term=term,
                 now=now,
+                upstream_expires_at=upstream_expires_at,
             )
             self._cache[user_id] = MoodleTokens(
                 webservice_token=webservice_token,
                 private_token=private_token,
                 term=term,
-                created_at=metadata.created_at,
+                first_seen_at=metadata.first_seen_at,
                 expires_at=metadata.expires_at,
             )
             return metadata
@@ -368,6 +416,11 @@ def _validate(
         or now < 0
     ):
         raise InvalidMoodleTokens("invalid Moodle token input")
+
+
+def _validate_expiry(expires_at: object, issued_at: int) -> None:
+    if expires_at is not None and (type(expires_at) is not int or expires_at <= issued_at):
+        raise InvalidMoodleTokens("invalid Moodle token expiry")
 
 
 def _associated_data(user_id: str) -> bytes:

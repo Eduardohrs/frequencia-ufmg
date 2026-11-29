@@ -888,7 +888,14 @@ def _ufmg_session(context: Any, origin: str | None, method: str) -> Any:
         return _ufmg_session_error(context, origin, "ufmg_session_rejected", 400)
     except ValueError:
         return _ufmg_session_error(context, origin, "ufmg_session_configuration_invalid", 503)
-    _log(context, event)
+    _log(
+        context,
+        event,
+        connected=result.get("connected", False),
+        created_at=result.get("created_at"),
+        age_seconds=result.get("age_seconds"),
+        upstream_expiry_known=result.get("upstream_expiry_known", False),
+    )
     return _respond(context, result, origin=origin)
 
 

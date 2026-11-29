@@ -104,7 +104,7 @@ def _tokens() -> MoodleTokens:
         webservice_token="W" * 32,
         private_token="P" * 32,
         term="2026-2",
-        created_at=1,
+        first_seen_at=1,
         expires_at=10_000,
     )
 
