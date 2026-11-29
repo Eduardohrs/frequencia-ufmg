@@ -92,6 +92,185 @@ class _Opener:
         return response
 
 
+def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> None:
+    root = "https://virtual.ufmg.br/20262"
+    endpoint = f"{root}/webservice/rest/server.php"
+    responses = [
+        _Response(
+            json.dumps({"userid": 123, "username": "private-user"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps(
+                [
+                    {"id": 1, "fullname": "Site"},
+                    {"id": 3701, "fullname": "Private course"},
+                ]
+            ).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"instances": [{"updates": [{"name": "assign"}]}]}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps([{"name": "Private event"}]).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+    ]
+    opener = _Opener(responses)
+    result = MoodleStructuredDatesClient(opener=opener).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+
+    assert result["site_info"]["ok"] is True
+    assert result["enrolled_courses"]["course_count"] == 2
+    assert result["course_updates"]["changed_module_count"] == 1
+    assert result["calendar_action_events"]["event_count"] == 1
+    assert len(opener.requests) == 4
+    serialized_result = json.dumps(result)
+    assert "Private course" not in serialized_result
+    assert "Private event" not in serialized_result
+    assert "private-user" not in serialized_result
+    assert "T" * 32 not in serialized_result
+
+    functions = [
+        parse_qs(request.data.decode())["wsfunction"][0] for request, _timeout in opener.requests
+    ]
+    assert functions == [
+        "core_webservice_get_site_info",
+        "core_enrol_get_users_courses",
+        "core_course_get_updates_since",
+        "core_calendar_get_calendar_action_events_by_timesort",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_response", "expected_reason"),
+    [
+        (b"not-json", "invalid_json"),
+        (
+            b'{"exception":"moodle_exception","errorcode":"invalidtoken","message":"private"}',
+            "invalidtoken",
+        ),
+    ],
+)
+def test_mobile_read_function_probe_stops_on_unusable_site_info(
+    first_response: bytes,
+    expected_reason: str,
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    opener = _Opener([_Response(first_response, endpoint, content_type="application/json")])
+    result = MoodleStructuredDatesClient(opener=opener).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+    assert result["site_info"]["ok"] is False
+    assert result["site_info"]["reason"] == expected_reason
+    assert len(opener.requests) == 1
+    assert "private" not in json.dumps(result)
+    assert "T" * 32 not in json.dumps(result)
+
+
+def test_mobile_read_function_probe_classifies_transport_and_endpoint_failures() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    for response, expected_reason in [
+        (OSError("hidden network details"), "upstream_unavailable"),
+        (_Response(b"html", endpoint, content_type="text/html"), "site_info_content_type"),
+    ]:
+        result = MoodleStructuredDatesClient(
+            opener=_Opener([response])
+        ).probe_mobile_read_functions(
+            webservice_token="T" * 32,
+            term="2026-2",
+            now=1_800_000_000,
+        )
+        assert result["site_info"]["ok"] is False
+        assert result["site_info"]["reason"] == expected_reason
+        assert "hidden network details" not in json.dumps(result)
+
+
+def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_catalog() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    responses = [
+        _Response(json.dumps({"userid": 0}).encode(), endpoint, content_type="application/json"),
+    ]
+    missing = MoodleStructuredDatesClient(opener=_Opener(responses)).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+    assert missing["site_info"]["reason"] == "missing_user_id"
+
+    empty_catalog_responses = [
+        _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"exception": "moodle_exception"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"not": "a list"}).encode(), endpoint, content_type="application/json"
+        ),
+    ]
+    empty_catalog = MoodleStructuredDatesClient(
+        opener=_Opener(empty_catalog_responses)
+    ).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+    assert empty_catalog["enrolled_courses"]["ok"] is False
+    assert empty_catalog["course_updates"]["reason"] == "no_enrolled_course_to_probe"
+    assert empty_catalog["calendar_action_events"]["ok"] is True
+    assert "event_count" not in empty_catalog["calendar_action_events"]
+
+    malformed_updates_responses = [
+        _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
+        _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"instances": None}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+    ]
+    malformed_updates = MoodleStructuredDatesClient(
+        opener=_Opener(malformed_updates_responses)
+    ).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+    assert malformed_updates["course_updates"]["changed_module_count"] == 0
+    assert malformed_updates["calendar_action_events"]["event_count"] == 0
+
+    failed_updates_responses = [
+        _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
+        _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"exception": "moodle_exception", "errorcode": "accessdenied"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+    ]
+    failed_updates = MoodleStructuredDatesClient(
+        opener=_Opener(failed_updates_responses)
+    ).probe_mobile_read_functions(
+        webservice_token="T" * 32,
+        term="2026-2",
+        now=1_800_000_000,
+    )
+    assert failed_updates["course_updates"]["ok"] is False
+    assert failed_updates["course_updates"]["reason"] == "accessdenied"
+
+
 def _saml_page() -> bytes:
     return b"""
       <form method="post" action="https://virtual.ufmg.br/samlsso">
@@ -994,8 +1173,12 @@ def test_diario_url_catalog_drops_duplicate_conflicting_module_links() -> None:
     first = prefix + "plt=20262&oft=1000057&tac=DIG&aac=ELE631&trm=TAPO"
     second = prefix + "plt=20262&oft=1000058&tac=DIG&aac=MAT002&trm=TAPO"
     payload = json.dumps(
-        {"urls": [{"coursemodule": 701, "externalurl": first},
-                  {"coursemodule": 701, "externalurl": second}]}
+        {
+            "urls": [
+                {"coursemodule": 701, "externalurl": first},
+                {"coursemodule": 701, "externalurl": second},
+            ]
+        }
     ).encode()
 
     targets, url_count, warning_count = _parse_diario_url_targets(payload)
@@ -1029,7 +1212,9 @@ def test_diario_url_catalog_rejects_empty_or_oversized_payloads() -> None:
 
 
 def test_diario_url_catalog_skips_invalid_course_module_ids() -> None:
-    payload = json.dumps({"urls": [{"coursemodule": True, "externalurl": "https://example.org"}]}).encode()
+    payload = json.dumps(
+        {"urls": [{"coursemodule": True, "externalurl": "https://example.org"}]}
+    ).encode()
     assert _parse_diario_url_targets(payload) == ({}, 1, 0)
 
 
@@ -1608,9 +1793,9 @@ def test_canonical_file_url_strips_tokenpluginfile_token_and_rejects_bad_paths()
     assert module._canonical_file_url(short_quiz_intro, "/20262").endswith(
         "/20262/pluginfile.php/1/mod_quiz/intro/logo.png"
     )
-    assert module._private_file_url(
-        short_quiz_intro, "/20262", "a" * 16
-    ).endswith("/tokenpluginfile.php/" + "a" * 16 + "/1/mod_quiz/intro/logo.png?forcedownload=1")
+    assert module._private_file_url(short_quiz_intro, "/20262", "a" * 16).endswith(
+        "/tokenpluginfile.php/" + "a" * 16 + "/1/mod_quiz/intro/logo.png?forcedownload=1"
+    )
     for url in [
         None,
         "https://virtual.ufmg.br/20262/not-pluginfile/1/mod_assign/content/1/a.pdf",

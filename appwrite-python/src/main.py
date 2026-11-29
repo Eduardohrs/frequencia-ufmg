@@ -360,6 +360,8 @@ def _dispatch(context: Any) -> Any:
         return _moodle_content_discovery(context, allowed_origin)
     if path == "/v1/ufmg/moodle/capabilities" and method == "POST":
         return _moodle_mobile_capability(context, allowed_origin)
+    if path == "/v1/ufmg/moodle/token-diagnostics" and method == "POST":
+        return _moodle_token_diagnostics(context, allowed_origin)
     if path == "/v1/ufmg/moodle/material-files" and method == "POST":
         return _moodle_material_files(context, allowed_origin)
     if path == "/v1/ufmg/moodle/diario-plan" and method == "POST":
@@ -1580,6 +1582,54 @@ def _moodle_mobile_capability(context: Any, origin: str | None) -> Any:
     except (TypeError, ValueError):
         return _ufmg_session_error(context, origin, "moodle_mobile_capability_rejected", 502)
     _log(context, "moodle_mobile_capability_succeeded", **result)
+    return _respond(context, result, origin=origin)
+
+
+def _moodle_token_diagnostics(context: Any, origin: str | None) -> Any:
+    """Probe read-only Moodle APIs using only this user's saved mobile token."""
+    user_id, rejected = _authentication(
+        context,
+        origin,
+        "/v1/ufmg/moodle/token-diagnostics/post",
+    )
+    if rejected is not None:
+        return rejected
+    if not isinstance(context.req.body_json, Mapping) or context.req.body_json:
+        return _ufmg_session_error(context, origin, "moodle_token_diagnostics_rejected", 400)
+    now = int(time())
+    try:
+        tokens = _moodle_token_store(context.req.headers).load(cast(str, user_id), now=now)
+        if tokens is None:
+            return _ufmg_session_error(context, origin, "moodle_authorization_required", 401)
+        result = MoodleStructuredDatesClient(
+            telemetry=_request_scoped_telemetry(context)
+        ).probe_mobile_read_functions(
+            webservice_token=tokens.webservice_token,
+            term=tokens.term,
+            now=now,
+        )
+    except MoodleAuthorizationRequired:
+        return _ufmg_session_error(context, origin, "moodle_authorization_required", 401)
+    except MoodleUnavailable as error:
+        return _ufmg_session_error(
+            context,
+            origin,
+            "moodle_unavailable",
+            503,
+            upstream_status=error.upstream_status,
+            timed_out=error.timed_out,
+        )
+    except InvalidMoodleResponse as error:
+        return _ufmg_session_error(
+            context,
+            origin,
+            "moodle_response_invalid",
+            502,
+            reason=error.reason,
+        )
+    except MoodleTokenStoreUnavailable:
+        return _ufmg_session_error(context, origin, "moodle_token_store_unavailable", 503)
+    _log(context, "moodle_token_diagnostics_completed", **result)
     return _respond(context, result, origin=origin)
 
 
@@ -2967,6 +3017,7 @@ def _is_public_api_path(path: str) -> bool:
             "/v1/ufmg/import/dates",
             "/v1/ufmg/discover/content",
             "/v1/ufmg/moodle/capabilities",
+            "/v1/ufmg/moodle/token-diagnostics",
             "/v1/ufmg/moodle/material-files",
             "/v1/ufmg/moodle/diario-plan",
             "/v1/ufmg/import/teaching-plan",
