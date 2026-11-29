@@ -37,7 +37,7 @@ def _saved_tokens(term: str = "2026-2") -> MoodleTokens:
         webservice_token="bbbbbbbbbbbbbbbb",
         private_token="aaaaaaaaaaaaaaaa",
         term=term,
-        created_at=1,
+        first_seen_at=1,
         expires_at=99,
     )
 

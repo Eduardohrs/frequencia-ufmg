@@ -1,4 +1,4 @@
-"""Encrypted, user-bound persistence for short-lived UFMG SSO sessions."""
+"""Encrypted, user-bound persistence for UFMG SSO sessions."""
 
 import json
 import re
@@ -14,10 +14,11 @@ from appwrite.exception import AppwriteException
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-SESSION_LIFETIME_SECONDS = 9 * 60 * 60
 MAX_TOKEN_LENGTH = 4_096
 _NONCE_BYTES = 12
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
+_LEGACY_SCHEMA_VERSION = 1
+_LEGACY_SESSION_LIFETIME_SECONDS = 9 * 60 * 60
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _KEY_NAME = re.compile(r"UFMG_SESSION_ENCRYPTION_KEY_V([1-9][0-9]*)")
 
@@ -36,11 +37,11 @@ class UFMGSessionStoreUnavailable(Exception):
 
 @dataclass(frozen=True)
 class UFMGSession:
-    """The minimum reusable UFMG credential and its bounded lifetime."""
+    """The reusable UFMG credential and upstream-reported expiry, if known."""
 
     token: str
     created_at: int
-    expires_at: int
+    expires_at: int | None
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class UFMGSessionMetadata:
     """Non-secret session lifecycle details safe to return to callers."""
 
     created_at: int
-    expires_at: int
+    expires_at: int | None
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ class EncryptedUFMGSession:
     key_version: int
     nonce: str
     ciphertext: str
-    expires_at: int
+    expires_at: int | None
     updated_at: int
 
     def to_row(self) -> dict[str, object]:
@@ -67,7 +68,8 @@ class EncryptedUFMGSession:
             "key_version": self.key_version,
             "nonce": self.nonce,
             "ciphertext": self.ciphertext,
-            "expires_at": self.expires_at,
+            # Appwrite stores this as an integer column; zero means unknown.
+            "expires_at": self.expires_at or 0,
             "updated_at": self.updated_at,
         }
 
@@ -119,15 +121,22 @@ class UFMGSessionCipher:
         self._active_version = active_version
         self._nonce_factory = nonce_factory
 
-    def seal(self, user_id: str, token: str, *, now: int) -> EncryptedUFMGSession:
+    def seal(
+        self,
+        user_id: str,
+        token: str,
+        *,
+        now: int,
+        upstream_expires_at: int | None = None,
+    ) -> EncryptedUFMGSession:
         _validate_input(user_id, token, now)
-        expires_at = now + SESSION_LIFETIME_SECONDS
+        _validate_expiry(upstream_expires_at, now)
         plaintext = json.dumps(
             {
                 "schema_version": _SCHEMA_VERSION,
                 "token": token,
                 "created_at": now,
-                "expires_at": expires_at,
+                "expires_at": upstream_expires_at,
             },
             separators=(",", ":"),
             sort_keys=True,
@@ -144,7 +153,7 @@ class UFMGSessionCipher:
             key_version=self._active_version,
             nonce=_encode(nonce),
             ciphertext=_encode(ciphertext),
-            expires_at=expires_at,
+            expires_at=upstream_expires_at,
             updated_at=now,
         )
 
@@ -165,13 +174,17 @@ class UFMGSessionCipher:
                 "updated_at",
             }:
                 raise ValueError
-            if row["schema_version"] != _SCHEMA_VERSION:
+            schema_version = row["schema_version"]
+            if type(schema_version) is not int or schema_version not in {
+                _LEGACY_SCHEMA_VERSION,
+                _SCHEMA_VERSION,
+            }:
                 raise ValueError
             key_version = row["key_version"]
-            expires_at = row["expires_at"]
             if type(key_version) is not int or key_version not in self._keys:
                 raise ValueError
-            if type(expires_at) is not int or expires_at <= now:
+            row_expires_at = row["expires_at"]
+            if type(row_expires_at) is not int:
                 raise ValueError
             nonce = _decode(cast_string(row["nonce"]))
             ciphertext = _decode(cast_string(row["ciphertext"]))
@@ -181,17 +194,31 @@ class UFMGSessionCipher:
                 _associated_data(user_id),
             )
             payload = json.loads(plaintext)
-            if set(payload) != {"schema_version", "token", "created_at", "expires_at"}:
+            created_at = payload.get("created_at")
+            if type(created_at) is not int or created_at < 0:
                 raise ValueError
+            if schema_version == _LEGACY_SCHEMA_VERSION:
+                if set(payload) != {"schema_version", "token", "created_at", "expires_at"}:
+                    raise ValueError
+                expires_at = payload["expires_at"]
+                # Verify the legacy app-generated timestamp for integrity, but
+                # do not treat that old local cap as an upstream expiry.
+                if (
+                    type(expires_at) is not int
+                    or expires_at != row_expires_at
+                    or created_at + _LEGACY_SESSION_LIFETIME_SECONDS != expires_at
+                ):
+                    raise ValueError
+                upstream_expires_at = None
+            else:
+                if set(payload) != {"schema_version", "token", "created_at", "expires_at"}:
+                    raise ValueError
+                upstream_expires_at = payload["expires_at"]
+                if row_expires_at != (upstream_expires_at or 0):
+                    raise ValueError
+                _validate_expiry(upstream_expires_at, created_at)
             token = payload["token"]
-            created_at = payload["created_at"]
-            if (
-                payload["schema_version"] != _SCHEMA_VERSION
-                or payload["expires_at"] != expires_at
-                or type(created_at) is not int
-                or created_at < 0
-                or created_at + SESSION_LIFETIME_SECONDS != expires_at
-            ):
+            if payload["schema_version"] != schema_version:
                 raise ValueError
             _validate_input(user_id, token, created_at)
         except (
@@ -203,7 +230,13 @@ class UFMGSessionCipher:
             ValueError,
         ):
             raise UFMGReauthenticationRequired("UFMG reauthentication required") from None
-        return UFMGSession(token=token, created_at=created_at, expires_at=expires_at)
+        if upstream_expires_at is not None and upstream_expires_at <= now:
+            raise UFMGReauthenticationRequired("UFMG reauthentication required")
+        return UFMGSession(
+            token=token,
+            created_at=created_at,
+            expires_at=upstream_expires_at,
+        )
 
 
 class AppwriteUFMGSessionStore:
@@ -226,8 +259,17 @@ class AppwriteUFMGSessionStore:
         self._cipher = cipher
         self._index_key = index_key
 
-    def save(self, user_id: str, token: str, *, now: int) -> UFMGSessionMetadata:
-        encrypted = self._cipher.seal(user_id, token, now=now)
+    def save(
+        self,
+        user_id: str,
+        token: str,
+        *,
+        now: int,
+        upstream_expires_at: int | None = None,
+    ) -> UFMGSessionMetadata:
+        encrypted = self._cipher.seal(
+            user_id, token, now=now, upstream_expires_at=upstream_expires_at
+        )
         try:
             self._tables.upsert_row(
                 self._database_id,
@@ -281,7 +323,9 @@ class RequestCachedUFMGSessionStore:
 
     def load(self, user_id: str, *, now: int) -> UFMGSession | None:
         cached = self._cache.get(user_id)
-        if user_id in self._cache and (cached is None or cached.expires_at > now):
+        if user_id in self._cache and (
+            cached is None or cached.expires_at is None or cached.expires_at > now
+        ):
             return cached
         loaded = self._store.load(user_id, now=now)
         self._cache[user_id] = loaded
@@ -302,6 +346,11 @@ def _validate_input(user_id: str, token: object, now: int) -> None:
         or now < 0
     ):
         raise InvalidUFMGSession("invalid UFMG session input")
+
+
+def _validate_expiry(expires_at: object, created_at: int) -> None:
+    if expires_at is not None and (type(expires_at) is not int or expires_at <= created_at):
+        raise InvalidUFMGSession("invalid UFMG session expiry")
 
 
 def _associated_data(user_id: str) -> bytes:

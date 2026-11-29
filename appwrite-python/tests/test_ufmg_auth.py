@@ -39,6 +39,7 @@ def _cookie(
     *,
     domain: str = "sistemas.ufmg.br",
     path: str = "/",
+    expires: int | None = None,
 ) -> Cookie:
     return Cookie(
         version=0,
@@ -52,8 +53,8 @@ def _cookie(
         path=path,
         path_specified=True,
         secure=True,
-        expires=None,
-        discard=True,
+        expires=expires,
+        discard=expires is None,
         comment=None,
         comment_url=None,
         rest={"HttpOnly": ""},
@@ -93,6 +94,9 @@ class FakeOpener:
                 )
             )
             return FakeResponse("https://sistemas.ufmg.br/portal/revalidate.html")
+        if self.outcome == "expiring-cookie":
+            self.jar.set_cookie(_cookie("LtpaToken2", "private-ltpa-token", expires=50_000))
+            return FakeResponse("https://sistemas.ufmg.br/portal/revalidate.html")
         if self.outcome == "bad-token":
             self.jar.set_cookie(
                 _cookie(
@@ -116,11 +120,12 @@ def test_login_reproduces_the_required_two_step_flow_and_returns_only_ltpa_token
         captured.append(opener)
         return opener
 
-    token = UFMGAuthenticator(opener_factory=factory, timeout_seconds=7).login(
+    result = UFMGAuthenticator(opener_factory=factory, timeout_seconds=7).login(
         "2025019259", "private-sênha"
     )
 
-    assert token == "private-ltpa-token"
+    assert result.token == "private-ltpa-token"
+    assert result.expires_at is None
     first, second = captured[0].requests
     assert first[0].full_url == "https://sistemas.ufmg.br/portal/render.userLayoutRootNode.uP"
     assert first[0].get_method() == "GET"
@@ -134,6 +139,15 @@ def test_login_reproduces_the_required_two_step_flow_and_returns_only_ltpa_token
     assert second[0].get_header("Origin") == "https://sistemas.ufmg.br"
     assert second[0].get_header("Referer") == ("https://sistemas.ufmg.br/portal/../idp/login.jsp")
     assert first[1] == second[1] == 7
+
+
+def test_login_preserves_only_an_explicit_upstream_cookie_expiry() -> None:
+    result = UFMGAuthenticator(
+        opener_factory=lambda jar: FakeOpener(jar, outcome="expiring-cookie")
+    ).login("2025019259", "private-password")
+
+    assert result.token == "private-ltpa-token"
+    assert result.expires_at == 50_000
 
 
 @pytest.mark.parametrize(
@@ -183,9 +197,7 @@ def test_login_sanitizes_transport_failures() -> None:
         ("credential-timeout", "credential_submit_timeout"),
     ],
 )
-def test_login_exposes_only_bounded_transport_diagnostics(
-    outcome: str, reason: str
-) -> None:
+def test_login_exposes_only_bounded_transport_diagnostics(outcome: str, reason: str) -> None:
     def factory(jar: CookieJar) -> FakeOpener:
         return FakeOpener(jar, outcome=outcome)
 

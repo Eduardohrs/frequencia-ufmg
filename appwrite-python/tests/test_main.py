@@ -724,6 +724,62 @@ def test_ufmg_session_routes_are_authenticated_and_sanitized(
     ]
 
 
+def test_observed_credential_fields_are_opt_in_to_contract_three() -> None:
+    response_body = {
+        "connected": True,
+        "created_at": 1000,
+        "expires_at": None,
+        "age_seconds": 50,
+        "upstream_expiry_known": False,
+        "reauthentication_required": False,
+        "capabilities": {
+            "credential_first_seen_at": 900,
+            "credential_age_seconds": 100,
+            "credential_expiry_known": False,
+            "credential_expires_at": None,
+        },
+        "moodle": {
+            "capabilities": {
+                "credential_first_seen_at": 800,
+                "credential_age_seconds": 200,
+                "credential_expiry_known": True,
+                "credential_expires_at": 2000,
+            }
+        },
+    }
+
+    legacy = function._respond(
+        FakeContext(
+            FakeRequest(
+                "GET",
+                "/v1/ufmg/session",
+                headers={"x-academic-contract": "2"},
+            )
+        ),
+        response_body,
+    )
+    current = function._respond(
+        FakeContext(
+            FakeRequest(
+                "GET",
+                "/v1/ufmg/session",
+                headers={"x-academic-contract": "3"},
+            )
+        ),
+        response_body,
+    )
+
+    assert legacy["body"] == {
+        "connected": True,
+        "created_at": 1000,
+        "expires_at": None,
+        "reauthentication_required": False,
+        "capabilities": {},
+        "moodle": {"capabilities": {}},
+    }
+    assert current["body"] == response_body
+
+
 def test_ufmg_session_route_returns_authentication_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

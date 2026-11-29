@@ -184,6 +184,40 @@ void main() {
       );
     },
   );
+  test(
+    'Moodle sync logs observed credential lifetime metadata when present',
+    () {
+      final details = moodleSyncDetails(
+        PythonMoodleSyncResult(
+          dates: const PythonMoodleDateImportResult(
+            total: 0,
+            matched: 0,
+            unmatched: 0,
+            created: 0,
+            updated: 0,
+            unchanged: 0,
+          ),
+          candidateTotal: 0,
+          capabilities: const PythonMoodleMobileCapabilities(
+            term: '2026-2',
+            directDownloadSupported: true,
+            downloadFiles: true,
+            privateFileAccess: true,
+            webserviceTokenIssued: false,
+            credentialFirstSeenAt: 1790000000,
+            credentialAgeSeconds: 120,
+            credentialExpiryKnown: true,
+            credentialExpiresAt: 1793600000,
+          ),
+        ),
+      );
+
+      expect(details['moodle_credential_age_seconds'], 120);
+      expect(details['moodle_credential_expiry_known'], isTrue);
+      expect(details['moodle_credential_first_seen_at'], 1790000000);
+      expect(details['moodle_credential_expires_at'], 1793600000);
+    },
+  );
 
   test(
     'keeps non-representable plan rows visible as actionable sync issues',

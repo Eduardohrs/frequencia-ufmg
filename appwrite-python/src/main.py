@@ -888,7 +888,14 @@ def _ufmg_session(context: Any, origin: str | None, method: str) -> Any:
         return _ufmg_session_error(context, origin, "ufmg_session_rejected", 400)
     except ValueError:
         return _ufmg_session_error(context, origin, "ufmg_session_configuration_invalid", 503)
-    _log(context, event)
+    _log(
+        context,
+        event,
+        connected=result.get("connected", False),
+        created_at=result.get("created_at"),
+        age_seconds=result.get("age_seconds"),
+        upstream_expiry_known=result.get("upstream_expiry_known", False),
+    )
     return _respond(context, result, origin=origin)
 
 
@@ -3136,6 +3143,30 @@ def _respond(
 ) -> Any:
     _RESPONSE_STATUS.set(status)
     contract = _header(context.req.headers, "x-academic-contract")
+    if contract != "3":
+        # Older installed clients validate response keys exactly. Keep new
+        # credential-age fields opt-in until the client advertises contract 3.
+        lifetime_keys = {
+            "age_seconds",
+            "upstream_expiry_known",
+            "credential_first_seen_at",
+            "credential_age_seconds",
+            "credential_expiry_known",
+            "credential_expires_at",
+        }
+
+        def legacy_lifetime_shape(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return {
+                    key: legacy_lifetime_shape(item)
+                    for key, item in value.items()
+                    if key not in lifetime_keys
+                }
+            if isinstance(value, list):
+                return [legacy_lifetime_shape(item) for item in value]
+            return value
+
+        body = legacy_lifetime_shape(body)
     if contract == "2":
         # Installed APKs still use the strict v2 activity-summary shape.
         def v2_summary(value: dict[str, Any]) -> dict[str, Any]:

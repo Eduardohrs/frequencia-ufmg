@@ -1,6 +1,7 @@
 """Minimal server-side exchange from UFMG credentials to an LTPA session."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from posixpath import normpath
 from socket import gaierror
@@ -60,6 +61,14 @@ class UFMGAuthenticationUnavailable(Exception):
         super().__init__("UFMG authentication unavailable")
 
 
+@dataclass(frozen=True)
+class UFMGAuthenticationResult:
+    """Session cookie and its explicit upstream expiry, when provided."""
+
+    token: str
+    expires_at: int | None
+
+
 class _HTTPSOnlyRedirectHandler(HTTPRedirectHandler):
     def redirect_request(
         self,
@@ -94,7 +103,7 @@ class UFMGAuthenticator:
         self._opener_factory = opener_factory
         self._timeout_seconds = timeout_seconds
 
-    def login(self, username: str, password: str) -> str:
+    def login(self, username: str, password: str) -> UFMGAuthenticationResult:
         _validate_credentials(username, password)
         jar = CookieJar()
         opener = self._opener_factory(jar)
@@ -143,18 +152,22 @@ class UFMGAuthenticator:
         except InvalidUFMGCredentials:
             raise
         except OSError as error:
-            raise UFMGAuthenticationUnavailable(
-                _transport_failure_reason(error, stage)
-            ) from None
+            raise UFMGAuthenticationUnavailable(_transport_failure_reason(error, stage)) from None
 
-        token = _cookie_value(jar, "LtpaToken2")
+        cookie = _cookie(jar, "LtpaToken2")
+        token = cookie.value if cookie is not None else None
         if (
             token is None
             or not 8 <= len(token) <= _TOKEN_MAX_LENGTH
             or any(character.isspace() for character in token)
         ):
             raise InvalidUFMGCredentials("session_cookie_missing")
-        return token
+        return UFMGAuthenticationResult(
+            token=token,
+            expires_at=(
+                cookie.expires if cookie is not None and cookie.expires is not None else None
+            ),
+        )
 
 
 def _validate_credentials(username: object, password: object) -> None:
@@ -197,9 +210,14 @@ def _trusted_response(url: str, expected_path: str) -> bool:
 
 
 def _cookie_value(jar: CookieJar, name: str) -> str | None:
+    cookie = _cookie(jar, name)
+    return cookie.value if cookie is not None else None
+
+
+def _cookie(jar: CookieJar, name: str) -> Any | None:
     for cookie in jar:
         if cookie.name == name and _trusted_cookie_domain(cookie.domain):
-            return cookie.value
+            return cookie
     return None
 
 
