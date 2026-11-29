@@ -2982,6 +2982,33 @@ void main() {
   });
 
   testWidgets(
+    'home opens the actionable notices page without losing navigation',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'POO',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await tester.pumpWidget(
+        _app(_FakeCourseRepository(courses: [course]), user, now),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('pending-center-open')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Avisos'), findsOneWidget);
+      expect(find.byKey(const Key('pending-center-list')), findsOneWidget);
+      expect(find.byKey(const Key('nav-general-calendar')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'course tiles label the next item by kind, explain saldo and sem chamada',
     (tester) async {
       CourseRecord tileCourse(String id, String code, {String? policy}) =>

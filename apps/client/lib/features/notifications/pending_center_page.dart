@@ -1,0 +1,365 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+import '../../backend/python_backend_transport.dart';
+import '../../data/academic_agenda.dart';
+import '../../data/academic_records.dart';
+import '../../data/calendar_status.dart';
+import '../../design/adaptive_app_shell.dart';
+import '../../observability/app_logger.dart';
+import '../ufmg/academic_sync_feedback.dart';
+
+typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
+typedef PendingDateItem = ({CourseRecord course, AgendaEntry entry});
+
+/// Notifications and unresolved work derived from the saved academic snapshot.
+/// Opening this screen never starts another Moodle synchronization.
+class PendingCenterPage extends StatefulWidget {
+  const PendingCenterPage({
+    required this.courses,
+    required this.sessionsByCourse,
+    required this.datesByCourse,
+    required this.now,
+    required this.logger,
+    required this.onOpenAttendance,
+    required this.onOpenDate,
+    required this.onOpenCalendar,
+    required this.onOpenSyncIssue,
+    required this.onReviewSchedules,
+    this.scheduleGateway,
+    this.syncIssues = const [],
+    this.isLocalCopy = false,
+    super.key,
+  });
+
+  final List<CourseRecord> courses;
+  final Map<String, List<SessionRecord>> sessionsByCourse;
+  final Map<String, List<PythonMoodleDate>> datesByCourse;
+  final DateTime Function() now;
+  final AppLogger logger;
+  final BackendSchedulePendencyGateway? scheduleGateway;
+  final List<AcademicSyncIssue> syncIssues;
+  final bool isLocalCopy;
+  final Future<void> Function(CourseRecord course, SessionRecord session)
+  onOpenAttendance;
+  final Future<void> Function(CourseRecord course, AgendaEntry entry)
+  onOpenDate;
+  final Future<void> Function() onOpenCalendar;
+  final Future<void> Function() onOpenSyncIssue;
+  final Future<void> Function(String? pendencyId) onReviewSchedules;
+
+  @override
+  State<PendingCenterPage> createState() => _PendingCenterPageState();
+}
+
+class _PendingCenterPageState extends State<PendingCenterPage> {
+  List<PythonSchedulePendency> _schedulePendencies = const [];
+  bool _loadingSchedules = false;
+  bool _scheduleLoadFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadSchedules());
+  }
+
+  Future<void> _loadSchedules() async {
+    final gateway = widget.scheduleGateway;
+    if (gateway == null) return;
+    setState(() {
+      _loadingSchedules = true;
+      _scheduleLoadFailed = false;
+    });
+    try {
+      final pendencies = await gateway.listSchedulePendencies();
+      if (!mounted) return;
+      setState(() {
+        _schedulePendencies = pendencies
+            .where((item) => !item.isResolved)
+            .toList(growable: false);
+        _loadingSchedules = false;
+      });
+    } catch (error, stack) {
+      unawaited(
+        widget.logger
+            .recordError(error, stack, context: 'pending_center_schedules')
+            .catchError((_) => null),
+      );
+      if (!mounted) return;
+      setState(() {
+        _scheduleLoadFailed = true;
+        _loadingSchedules = false;
+      });
+    }
+  }
+
+  Future<void> _reviewSchedules(String? pendencyId) async {
+    await widget.onReviewSchedules(pendencyId);
+    await _loadSchedules();
+  }
+
+  List<PendingAttendanceItem> _attendancePendencies() {
+    final location = tz.getLocation('America/Sao_Paulo');
+    final localNow = tz.TZDateTime.from(widget.now(), location);
+    final today = DateTime(localNow.year, localNow.month, localNow.day);
+    final pending = <PendingAttendanceItem>[];
+    for (final course in widget.courses) {
+      if (!course.tracksAttendance) continue;
+      for (final session
+          in widget.sessionsByCourse[course.id] ?? const <SessionRecord>[]) {
+        final local = tz.TZDateTime.from(session.startsAt, location);
+        final day = DateTime(local.year, local.month, local.day);
+        if (session.calendarStatus.requiresAttendance &&
+            session.absences == null &&
+            day.isBefore(today)) {
+          pending.add((course: course, session: session));
+        }
+      }
+    }
+    pending.sort((a, b) => b.session.startsAt.compareTo(a.session.startsAt));
+    return pending;
+  }
+
+  List<PendingDateItem> _upcomingDates() {
+    final start = widget.now();
+    final end = start.add(const Duration(days: 7));
+    final upcoming = <PendingDateItem>[];
+    for (final course in widget.courses) {
+      for (final entry in courseAgenda(
+        course,
+        widget.sessionsByCourse[course.id] ?? const <SessionRecord>[],
+        widget.datesByCourse[course.id] ?? const <PythonMoodleDate>[],
+      )) {
+        if (!entry.startsAt.isBefore(start) && entry.startsAt.isBefore(end)) {
+          upcoming.add((course: course, entry: entry));
+        }
+      }
+    }
+    upcoming.sort((a, b) => a.entry.startsAt.compareTo(b.entry.startsAt));
+    return upcoming;
+  }
+
+  String _syncIssueTitle(AcademicSyncIssue issue) {
+    final course = widget.courses
+        .where(
+          (item) =>
+              item.id == issue.courseId ||
+              (issue.courseCode.isNotEmpty && item.code == issue.courseCode),
+        )
+        .firstOrNull;
+    if (course != null) return course.displayName;
+    if (issue.courseCode.isNotEmpty) return issue.courseCode;
+    return switch (issue.stage) {
+      'schedule' => 'Horário da disciplina',
+      'dates' => 'Datas das disciplinas',
+      'activities' => 'Atividades do Moodle',
+      'teaching_plan' => 'Plano de ensino',
+      _ => 'Sincronização acadêmica',
+    };
+  }
+
+  String _syncIssueDescription(AcademicSyncIssue issue) =>
+      switch (issue.reason) {
+        'schedule_review' => 'Há uma mudança de horário para revisar.',
+        'unmatched_dates' => 'Algumas datas precisam ser conferidas.',
+        'teaching_plan_not_published' => 'O plano ainda não foi publicado.',
+        'update_failed' => 'Não foi possível atualizar esta informação.',
+        _ => 'Abra o resultado para ver o próximo passo.',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final attendance = _attendancePendencies();
+    final upcoming = _upcomingDates();
+    final hasActionable =
+        attendance.isNotEmpty ||
+        _schedulePendencies.isNotEmpty ||
+        widget.syncIssues.isNotEmpty;
+    return AdaptiveAppShell(
+      externalNavigation: true,
+      title: 'Avisos',
+      selectedIndex: 0,
+      body: ListView(
+        key: const Key('pending-center-list'),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 36),
+        children: [
+          if (widget.isLocalCopy)
+            const _QuietNotice(
+              icon: Icons.cloud_off_outlined,
+              message: 'Mostrando a última cópia salva neste aparelho.',
+            ),
+          if (!hasActionable)
+            const _QuietNotice(
+              key: Key('pending-center-clear'),
+              icon: Icons.check_circle_outline,
+              message: 'Tudo em dia.',
+            ),
+          if (widget.syncIssues.isNotEmpty) ...[
+            _SectionTitle('Sincronização'),
+            for (final issue in widget.syncIssues)
+              Card(
+                key: Key(
+                  'pending-center-sync-${issue.stage}-${issue.courseId.isEmpty ? issue.courseCode : issue.courseId}',
+                ),
+                child: ListTile(
+                  leading: const Icon(Icons.sync_problem_outlined),
+                  title: Text(_syncIssueTitle(issue)),
+                  subtitle: Text(_syncIssueDescription(issue)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => unawaited(
+                    issue.stage == 'schedule'
+                        ? _reviewSchedules(null)
+                        : widget.onOpenSyncIssue(),
+                  ),
+                ),
+              ),
+          ],
+          if (_scheduleLoadFailed) ...[
+            _SectionTitle('Horários'),
+            Card(
+              key: const Key('pending-center-schedule-error'),
+              child: ListTile(
+                leading: const Icon(Icons.schedule_outlined),
+                title: const Text('Não foi possível carregar as mudanças'),
+                subtitle: const Text('Tente novamente.'),
+                trailing: IconButton(
+                  tooltip: 'Tentar novamente',
+                  onPressed: _loadingSchedules
+                      ? null
+                      : () => unawaited(_loadSchedules()),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ),
+            ),
+          ],
+          if (_loadingSchedules && _schedulePendencies.isEmpty)
+            const LinearProgressIndicator(
+              key: Key('schedule-pendencies-loading'),
+            ),
+          if (_schedulePendencies.isNotEmpty) ...[
+            _SectionTitle('Horários'),
+            for (final item in _schedulePendencies)
+              Card(
+                key: Key('pending-center-schedule-${item.id}'),
+                child: ListTile(
+                  leading: const Icon(Icons.schedule_outlined),
+                  title: Text(item.courseName),
+                  subtitle: Text(
+                    '${item.currentSchedule} → ${item.newSchedule}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => unawaited(_reviewSchedules(item.id)),
+                ),
+              ),
+          ],
+          if (attendance.isNotEmpty) ...[
+            _SectionTitle('Frequência'),
+            for (final item in attendance)
+              Card(
+                key: Key(
+                  'pending-center-attendance-${item.course.id}-${item.session.id}',
+                ),
+                child: ListTile(
+                  leading: const Icon(Icons.edit_calendar_outlined),
+                  title: Text(item.course.displayName),
+                  subtitle: Text(_attendanceDate(item.session.startsAt)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => unawaited(
+                    widget.onOpenAttendance(item.course, item.session),
+                  ),
+                ),
+              ),
+          ],
+          if (upcoming.isNotEmpty) ...[
+            _SectionTitle('Nos próximos 7 dias'),
+            for (final item in upcoming)
+              Card(
+                key: Key(
+                  'pending-center-date-${item.course.id}-${item.entry.date?.id ?? item.entry.session?.id}',
+                ),
+                child: ListTile(
+                  leading: const Icon(Icons.event_outlined),
+                  title: Text(
+                    item.entry.title?.isNotEmpty == true
+                        ? item.entry.title!
+                        : 'Aula',
+                  ),
+                  subtitle: Text(
+                    '${item.course.displayName} · ${_attendanceDate(item.entry.startsAt)}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      unawaited(widget.onOpenDate(item.course, item.entry)),
+                ),
+              ),
+          ],
+          if (upcoming.isEmpty)
+            _SectionTitle('Próximos 7 dias', subtitle: 'Sem prazos próximos.'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('pending-center-open-calendar'),
+              onPressed: () => unawaited(widget.onOpenCalendar()),
+              icon: const Icon(Icons.calendar_month_outlined),
+              label: const Text('Abrir calendário'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _attendanceDate(DateTime value) {
+  final local = tz.TZDateTime.from(value, tz.getLocation('America/Sao_Paulo'));
+  final day = local.day.toString().padLeft(2, '0');
+  final month = local.month.toString().padLeft(2, '0');
+  final hour = local.hour.toString().padLeft(2, '0');
+  final minute = local.minute.toString().padLeft(2, '0');
+  return '$day/$month/${local.year} · $hour:$minute';
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.title, {this.subtitle});
+  final String title;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 24, bottom: 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
+        if (subtitle != null)
+          Text(
+            subtitle!,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _QuietNotice extends StatelessWidget {
+  const _QuietNotice({required this.icon, required this.message, super.key});
+  final IconData icon;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      children: [
+        Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 8),
+        Expanded(child: Text(message)),
+      ],
+    ),
+  );
+}

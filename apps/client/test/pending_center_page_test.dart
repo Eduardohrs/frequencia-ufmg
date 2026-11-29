@@ -1,0 +1,317 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/data/latest.dart' as tz_data;
+
+import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
+import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/domain/attendance.dart';
+import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
+import 'package:frequencia_ufmg/features/ufmg/academic_sync_feedback.dart';
+import 'package:frequencia_ufmg/observability/app_logger.dart';
+
+final _now = DateTime.utc(2026, 11, 29, 18);
+
+CourseRecord _course() => CourseRecord(
+  id: 'course-1',
+  code: 'DCC203',
+  name: 'Programação Orientada a Objetos',
+  nickname: 'POO',
+  workload: 60,
+  term: '2026-2',
+  createdAt: _now,
+  updatedAt: _now,
+);
+
+SessionRecord _session({required String id, required DateTime startsAt}) =>
+    SessionRecord(
+      id: id,
+      startsAt: startsAt,
+      endsAt: startsAt.add(const Duration(hours: 2)),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.one,
+      createdAt: _now,
+      updatedAt: _now,
+    );
+
+PythonMoodleDate _date() => PythonMoodleDate(
+  id: 'moodle-activity-7',
+  courseId: 'course-1',
+  courseCode: 'DCC203',
+  title: 'Lista de exercícios',
+  dueAt: _now.add(const Duration(days: 1)),
+  kind: 'assignment',
+);
+
+void main() {
+  setUpAll(tz_data.initializeTimeZones);
+
+  testWidgets('routes pending attendance and an upcoming activity', (
+    tester,
+  ) async {
+    final logger = _Logger();
+    final calls = <String>[];
+    final course = _course();
+    final oldClass = _session(
+      id: 'class-yesterday',
+      startsAt: _now.subtract(const Duration(days: 1)),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: {
+            course.id: [oldClass],
+          },
+          datesByCourse: {
+            course.id: [_date()],
+          },
+          now: () => _now,
+          logger: logger,
+          onOpenAttendance: (selected, session) async =>
+              calls.add('attendance:${selected.id}:${session.id}'),
+          onOpenDate: (selected, entry) async =>
+              calls.add('date:${selected.id}:${entry.date?.id}'),
+          onOpenCalendar: () async => calls.add('calendar'),
+          onOpenSyncIssue: () async => calls.add('sync'),
+          onReviewSchedules: (_) async => calls.add('schedules'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('POO'), findsOneWidget);
+    expect(find.text('Lista de exercícios'), findsOneWidget);
+    await tester.tap(
+      find.byKey(
+        const Key('pending-center-attendance-course-1-class-yesterday'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('pending-center-date-course-1-moodle-activity-7')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(calls, [
+      'attendance:course-1:class-yesterday',
+      'date:course-1:moodle-activity-7',
+    ]);
+    expect(logger.errors, isEmpty);
+  });
+
+  testWidgets('shows the saved-copy state and a calm empty state', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: const [],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          isLocalCopy: true,
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Mostrando a última cópia salva neste aparelho.'),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+    expect(find.text('Sem prazos próximos.'), findsOneWidget);
+  });
+
+  testWidgets('identifies the discipline and routes its sync issue', (
+    tester,
+  ) async {
+    final course = _course();
+    var openedResult = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          syncIssues: const [
+            AcademicSyncIssue(
+              'course-1',
+              'DCC203',
+              'activities',
+              'update_failed',
+            ),
+          ],
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async => openedResult = true,
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('POO'), findsOneWidget);
+    expect(
+      find.text('Não foi possível atualizar esta informação.'),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const Key('pending-center-sync-activities-course-1')),
+    );
+    await tester.pumpAndSettle();
+    expect(openedResult, isTrue);
+  });
+
+  testWidgets('opens the exact schedule review and routes schedule notices', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 2200);
+    tester.view.devicePixelRatio = 1;
+    final course = _course();
+    final gateway = _ScheduleGateway()
+      ..items = const [
+        PythonSchedulePendency(
+          id: 'pendency-1',
+          courseId: 'course-1',
+          courseCode: 'DCC203',
+          courseName: 'Programação Orientada a Objetos',
+          currentSchedule: 'terça, 14h',
+          newSchedule: 'quinta, 14h',
+          reason: 'Mudança da fonte',
+          status: 'pending',
+        ),
+      ];
+    final reviewedIds = <String?>[];
+    var openedCalendar = false;
+    var openedSyncResult = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          scheduleGateway: gateway,
+          syncIssues: const [
+            AcademicSyncIssue('', 'DCC203', 'schedule', 'schedule_review'),
+            AcademicSyncIssue('', '', 'dates', 'unmatched_dates'),
+            AcademicSyncIssue(
+              '',
+              '',
+              'teaching_plan',
+              'teaching_plan_not_published',
+            ),
+            AcademicSyncIssue('', '', 'other', 'new_reason'),
+          ],
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async => openedCalendar = true,
+          onOpenSyncIssue: () async => openedSyncResult = true,
+          onReviewSchedules: (id) async => reviewedIds.add(id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('terça, 14h → quinta, 14h'), findsOneWidget);
+    expect(find.text('POO'), findsOneWidget);
+    expect(find.text('Datas das disciplinas'), findsOneWidget);
+    expect(find.text('Plano de ensino'), findsOneWidget);
+    expect(find.text('Sincronização acadêmica'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('pending-center-schedule-pendency-1')),
+    );
+    await tester.pumpAndSettle();
+    expect(reviewedIds, ['pendency-1']);
+    await tester.tap(
+      find.byKey(const Key('pending-center-sync-schedule-DCC203')),
+    );
+    await tester.pumpAndSettle();
+    expect(reviewedIds, ['pendency-1', null]);
+    await tester.tap(find.byKey(const Key('pending-center-sync-other-')));
+    await tester.pumpAndSettle();
+    expect(openedSyncResult, isTrue);
+    await tester.tap(find.byKey(const Key('pending-center-open-calendar')));
+    await tester.pumpAndSettle();
+    expect(openedCalendar, isTrue);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
+
+  testWidgets('schedule query failure can be retried', (tester) async {
+    final gateway = _ScheduleGateway()..failFirstRead = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: const [],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          scheduleGateway: gateway,
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Não foi possível carregar as mudanças'), findsOneWidget);
+    expect(gateway.readCount, 1);
+
+    await tester.tap(find.byTooltip('Tentar novamente'));
+    await tester.pumpAndSettle();
+    expect(gateway.readCount, 2);
+    expect(find.text('Não foi possível carregar as mudanças'), findsNothing);
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+}
+
+final class _Logger implements AppLogger {
+  final errors = <String>[];
+
+  @override
+  Future<void> logEvent(String name, {Map<String, Object>? parameters}) async {}
+
+  @override
+  Future<void> recordError(
+    Object error,
+    StackTrace stackTrace, {
+    required String context,
+    bool fatal = false,
+    Map<String, Object>? parameters,
+  }) async => errors.add(context);
+}
+
+final class _ScheduleGateway implements BackendSchedulePendencyGateway {
+  int readCount = 0;
+  bool failFirstRead = false;
+  List<PythonSchedulePendency> items = const [];
+
+  @override
+  Future<List<PythonSchedulePendency>> listSchedulePendencies() async {
+    readCount++;
+    if (failFirstRead && readCount == 1) throw StateError('temporary failure');
+    return items;
+  }
+
+  @override
+  Future<PythonSchedulePendency> decideSchedulePendency(
+    String pendencyId, {
+    required PythonScheduleDecision decision,
+  }) => throw UnimplementedError();
+}
