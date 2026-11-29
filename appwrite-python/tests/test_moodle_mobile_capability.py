@@ -104,7 +104,7 @@ def test_probe_uses_the_current_semester_and_returns_only_safe_capabilities() ->
 
 
 def test_probe_reuses_current_term_download_credentials_without_contacting_moodle() -> None:
-    sessions = _Sessions(UFMGSession("ltpa-secret", 1, 99), [])
+    sessions = _Sessions(None, [])
     client = _Client(AssertionError("Moodle must not be contacted"))
     tokens = _Tokens(
         MoodleTokens(
@@ -129,6 +129,7 @@ def test_probe_reuses_current_term_download_credentials_without_contacting_moodl
         "webservice_token_issued": False,
     }
     assert tokens.loaded == [("user-1", 1_791_936_000)]
+    assert sessions.deleted == []
     assert client.calls == []
     assert tokens.saved == []
 

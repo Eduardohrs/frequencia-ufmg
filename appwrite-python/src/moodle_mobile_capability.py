@@ -43,9 +43,6 @@ class MoodleMobileCapabilityService:
         self._tokens = tokens
 
     def probe(self, user_id: str, *, now: int) -> dict[str, bool | str]:
-        session = self._sessions.load(user_id, now=now)
-        if session is None:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
         current = datetime.fromtimestamp(now, UTC)
         term = f"{current.year}-{'1' if current.month <= 6 else '2'}"
         try:
@@ -60,6 +57,12 @@ class MoodleMobileCapabilityService:
                 "private_file_access": True,
                 "webservice_token_issued": False,
             }
+        # Moodle download credentials remain useful after the separate UFMG
+        # session expires. Only ask UFMG to mint new Moodle credentials when
+        # there is no valid current-term Moodle token set to reuse.
+        session = self._sessions.load(user_id, now=now)
+        if session is None:
+            raise UFMGReauthenticationRequired("UFMG reauthentication required")
         try:
             authorization = self._client.authorize_mobile_download(session.token, term=term)
         except UFMGReauthenticationRequired:
