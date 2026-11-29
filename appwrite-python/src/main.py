@@ -89,6 +89,10 @@ from moodle_structured_dates import (  # noqa: E402
 )
 from moodle_sync import MoodleSyncService  # noqa: E402
 from moodle_teaching_plan_import import MoodleTeachingPlanImportService  # noqa: E402
+from moodle_token_renewal import (  # noqa: E402
+    AutoRenewingMoodleClient,
+    MoodleCredentialRecovery,
+)
 from moodle_token_store import (  # noqa: E402
     AppwriteMoodleTokenStore,
     MoodleAuthorizationRequired,
@@ -1661,7 +1665,9 @@ def _moodle_material_files(context: Any, origin: str | None) -> Any:
     ):
         return _ufmg_session_error(context, origin, "moodle_material_request_rejected", 400)
     try:
-        result = _moodle_material_service(context.req.headers).list_files(
+        result = _moodle_material_service(
+            context.req.headers, cast(str, user_id), _request_scoped_telemetry(context)
+        ).list_files(
             cast(str, user_id),
             term=payload["term"],
             course_id=payload["course_id"],
@@ -2534,18 +2540,38 @@ def _ufmg_sync_service(headers: dict[str, str], user_id: str) -> UFMGSyncService
     )
 
 
+def _moodle_auto_refresh_client(
+    client: MoodleStructuredDatesClient,
+    sessions: Any,
+    tokens: Any,
+    user_id: str,
+    telemetry: Any = None,
+) -> AutoRenewingMoodleClient:
+    recovery = MoodleCredentialRecovery(
+        user_id,
+        sessions,
+        tokens,
+        client,
+        telemetry=telemetry,
+    )
+    return AutoRenewingMoodleClient(client, recovery, telemetry=telemetry)
+
+
 def _moodle_date_import_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None
 ) -> MoodleDateImportService:
+    sessions = _ufmg_session_store(headers)
+    tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    client = MoodleStructuredDatesClient(
+        telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
+    )
     return MoodleDateImportService(
-        _ufmg_session_store(headers),
-        MoodleStructuredDatesClient(
-            telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
-        ),
+        sessions,
+        _moodle_auto_refresh_client(client, sessions, tokens, user_id, telemetry),
         _course_repository(headers, user_id),
         AcademicDateRepository(_firestore(headers, user_id)),
         calendar_state=MoodleCalendarState(_firestore(headers, user_id), telemetry=telemetry),
-        tokens=RequestCachedMoodleTokenStore(_moodle_token_store(headers)),
+        tokens=tokens,
         persistence_workers=_moodle_date_persistence_workers(),
         telemetry=telemetry,
     )
@@ -2599,6 +2625,7 @@ def _course_activity_service(
     catalog: Any = None,
     sessions: Any = None,
     client: Any = None,
+    tokens: Any = None,
     telemetry: Any = None,
     policy: CourseSyncPolicy | None = None,
     force: bool = False,
@@ -2606,10 +2633,14 @@ def _course_activity_service(
     courses = courses or _course_repository(headers, user_id)
     catalog = catalog or _moodle_material_catalog_repository(headers, user_id)
     sessions = sessions or _ufmg_session_store(headers)
-    client = client or MoodleStructuredDatesClient(
-        telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
-    )
-    tokens = _moodle_token_store(headers)
+    tokens = tokens or RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    if client is None:
+        raw_client = MoodleStructuredDatesClient(
+            telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
+        )
+        client = _moodle_auto_refresh_client(
+            raw_client, sessions, tokens, user_id, telemetry
+        )
     return CourseActivityService(
         courses,
         catalog,
@@ -2638,10 +2669,13 @@ def _moodle_sync_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None, *, force: bool = False
 ) -> MoodleSyncService:
     sessions = RequestCachedUFMGSessionStore(_ufmg_session_store(headers))
-    client = MoodleStructuredDatesClient(
+    raw_client = MoodleStructuredDatesClient(
         telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
     )
     moodle_tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    client = _moodle_auto_refresh_client(
+        raw_client, sessions, moodle_tokens, user_id, telemetry
+    )
     # Build all Firestore-backed snapshot dependencies on the request thread.
     # ContextVars do not propagate into ThreadPoolExecutor workers, so creating
     # them inside snapshot_sync would silently drop request-level dependency
@@ -2658,6 +2692,7 @@ def _moodle_sync_service(
         catalog=activity_catalog,
         sessions=sessions,
         client=client,
+        tokens=moodle_tokens,
         telemetry=telemetry,
         policy=activity_policy,
         force=force,
@@ -2692,7 +2727,7 @@ def _moodle_sync_service(
             snapshots=activity_snapshots,
             discovered=_discovered_courses(content),
         ),
-        connection_count=lambda: client.connection_count,
+        connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,
     )
@@ -2707,10 +2742,13 @@ def _unified_academic_sync_service(
 ) -> UnifiedAcademicSyncService:
     sessions = RequestCachedUFMGSessionStore(_ufmg_session_store(headers))
     enrollments = UFMGEnrollmentClient(telemetry=telemetry)
-    client = MoodleStructuredDatesClient(
+    raw_client = MoodleStructuredDatesClient(
         telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
     )
     moodle_tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    client = _moodle_auto_refresh_client(
+        raw_client, sessions, moodle_tokens, user_id, telemetry
+    )
     firestore = _firestore(headers, user_id)
     courses = CourseRepository(firestore)
     activity_catalog = MoodleMaterialCatalogRepository(firestore)
@@ -2723,6 +2761,7 @@ def _unified_academic_sync_service(
         catalog=activity_catalog,
         sessions=sessions,
         client=client,
+        tokens=moodle_tokens,
         telemetry=telemetry,
         policy=activity_policy,
         force=force,
@@ -2781,7 +2820,7 @@ def _unified_academic_sync_service(
             snapshots=activity_snapshots,
             discovered=_discovered_courses(content),
         ),
-        connection_count=lambda: client.connection_count,
+        connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,
     )
@@ -2826,12 +2865,15 @@ def _official_calendar_service(
 def _moodle_content_discovery_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None
 ) -> MoodleContentDiscoveryService:
+    sessions = _ufmg_session_store(headers)
+    tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    client = MoodleStructuredDatesClient(telemetry=telemetry)
     return MoodleContentDiscoveryService(
-        _ufmg_session_store(headers),
-        MoodleStructuredDatesClient(telemetry=telemetry),
+        sessions,
+        _moodle_auto_refresh_client(client, sessions, tokens, user_id, telemetry),
         _course_repository(headers, user_id),
         _moodle_material_catalog_repository(headers, user_id),
-        tokens=RequestCachedMoodleTokenStore(_moodle_token_store(headers)),
+        tokens=tokens,
         telemetry=telemetry,
     )
 
@@ -2861,10 +2903,15 @@ def _moodle_mobile_capability_service(
     )
 
 
-def _moodle_material_service(headers: dict[str, str]) -> MoodleMaterialService:
+def _moodle_material_service(
+    headers: dict[str, str], user_id: str, telemetry: Any = None
+) -> MoodleMaterialService:
+    sessions = _ufmg_session_store(headers)
+    tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
+    client = MoodleStructuredDatesClient(telemetry=telemetry)
     return MoodleMaterialService(
-        _moodle_token_store(headers),
-        MoodleStructuredDatesClient(),
+        tokens,
+        _moodle_auto_refresh_client(client, sessions, tokens, user_id, telemetry),
     )
 
 

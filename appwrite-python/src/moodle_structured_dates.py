@@ -909,6 +909,13 @@ class MoodleStructuredDatesClient:
                     "upstream_status": error.upstream_status,
                     "duration_ms": round((perf_counter() - started) * 1000),
                 }
+            except MoodleAuthorizationRequired:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "invalidtoken",
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
             except InvalidMoodleResponse as error:
                 return None, {
                     "function": function,
@@ -1417,6 +1424,10 @@ class MoodleStructuredDatesClient:
             for assignment_id, future in zip(unique_ids, futures, strict=True):
                 try:
                     key, detail = future.result()
+                except MoodleAuthorizationRequired:
+                    # A confirmed token rejection invalidates the whole read
+                    # batch; let the request-scoped client refresh and retry it.
+                    raise
                 except Exception as error:
                     failed_ids.append(assignment_id)
                     _emit(
@@ -2043,6 +2054,10 @@ class MoodleStructuredDatesClient:
                 reason = "response_oversized"
                 outcome = "response_oversized"
                 raise InvalidMoodleResponse("response_oversized")
+            if _is_moodle_webservice_request(request) and _has_invalid_webservice_token(body):
+                reason = "confirmed_invalid_token"
+                outcome = "authorization_rejected"
+                raise MoodleAuthorizationRequired("Moodle authorization required")
             outcome = "succeeded"
             return body, url, content_type
         finally:
@@ -2075,6 +2090,28 @@ class MoodleStructuredDatesClient:
 
 def _request_size(data: object) -> int:
     return len(data) if isinstance(data, (bytes, bytearray)) else 0
+
+
+def _is_moodle_webservice_request(request: Request) -> bool:
+    parsed = urlsplit(request.full_url)
+    is_rest_endpoint = parsed.path.endswith("/webservice/rest/server.php")
+    if parsed.hostname != "virtual.ufmg.br" or not is_rest_endpoint:
+        return False
+    body = request.data if isinstance(request.data, (bytes, bytearray)) else b""
+    fields = parse_qs(body.decode("ascii", errors="ignore"))
+    return bool(fields.get("wstoken") and fields.get("wsfunction"))
+
+
+def _has_invalid_webservice_token(payload: bytes) -> bool:
+    try:
+        response = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(response, dict)
+        and "exception" in response
+        and response.get("errorcode") in {"invalidtoken", "invalidtoken2"}
+    )
 
 
 def _request_operation(request: Request) -> str:
@@ -3142,6 +3179,8 @@ def _parse_module_files(
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise InvalidMoodleResponse("module_files_json") from None
     if isinstance(decoded, dict) and "exception" in decoded:
+        if decoded.get("errorcode") in {"invalidtoken", "invalidtoken2"}:
+            raise MoodleAuthorizationRequired("Moodle authorization required")
         raise InvalidMoodleResponse("module_files_rejected")
     if not isinstance(decoded, list) or len(decoded) > 100:
         raise InvalidMoodleResponse("module_files_shape")
