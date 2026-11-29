@@ -245,6 +245,12 @@ class AutoRenewingMoodleClient:
             try:
                 return method(*bound.args, **bound.kwargs)
             except MoodleAuthorizationRequired:
+                # If a cached replacement was rejected, treat that replacement
+                # as the rejected credential. Passing the original token here
+                # would make recovery incorrectly reuse the same bad replacement.
+                rejected_token = (
+                    effective.webservice_token if effective is not None else supplied
+                )
                 _emit(
                     self._telemetry,
                     "moodle_token_rejected",
@@ -256,9 +262,11 @@ class AutoRenewingMoodleClient:
                     },
                 )
                 replacement = self._recovery.refresh(
-                    supplied, term=term, operation=name
+                    rejected_token, term=term, operation=name
                 )
                 self._remember(supplied, replacement)
+                if rejected_token != supplied:
+                    self._remember(rejected_token, replacement)
                 self._apply(bound, replacement)
                 try:
                     result = method(*bound.args, **bound.kwargs)

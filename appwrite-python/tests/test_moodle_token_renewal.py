@@ -246,6 +246,7 @@ class _ReadClient:
     def __init__(self, *, fail_retry: bool = False) -> None:
         self.fail_retry = fail_retry
         self.failure: Exception | None = None
+        self.rejected_tokens = {"b" * 24}
         self.calls: list[tuple[str, str]] = []
 
     def read(
@@ -258,7 +259,7 @@ class _ReadClient:
         self.calls.append((webservice_token, private_token))
         if self.failure is not None:
             raise self.failure
-        if webservice_token == "b" * 24 or self.fail_retry:
+        if webservice_token in self.rejected_tokens or self.fail_retry:
             raise MoodleAuthorizationRequired("invalid token")
         return term
 
@@ -298,6 +299,40 @@ def test_auto_renewing_client_retries_once_with_both_replacement_tokens() -> Non
     )
     assert "b" * 24 not in repr(events)
     assert "c" * 24 not in repr(events)
+
+
+def test_auto_renewing_client_renews_again_if_cached_replacement_is_rejected() -> None:
+    client = _ReadClient()
+    tokens = _Tokens(_tokens())
+    issuer = _Issuer(_authorization("c" * 24))
+    proxy = AutoRenewingMoodleClient(
+        client,
+        _recovery(tokens=tokens, issuer=issuer),
+    )
+
+    # First request replaces b with c. Later, Moodle rejects c too; the next
+    # call must treat c (not the original b) as rejected and issue a new token.
+    assert proxy.read(
+        webservice_token="b" * 24,
+        private_token="a" * 24,
+        term="2026-2",
+    ) == "2026-2"
+    client.rejected_tokens.add("c" * 24)
+    issuer.result = _authorization("e" * 24, private="f" * 24)
+
+    assert proxy.read(
+        webservice_token="b" * 24,
+        private_token="a" * 24,
+        term="2026-2",
+    ) == "2026-2"
+
+    assert client.calls == [
+        ("b" * 24, "a" * 24),
+        ("c" * 24, "d" * 24),
+        ("c" * 24, "d" * 24),
+        ("e" * 24, "f" * 24),
+    ]
+    assert [token for token, _ in issuer.calls] == ["session-secret", "session-secret"]
 
 
 def test_auto_renewing_client_stops_after_one_rejected_retry() -> None:
