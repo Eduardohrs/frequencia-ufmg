@@ -695,21 +695,67 @@ class MoodleStructuredDatesClient:
             courses_result["course_count"] = len(courses)
         results["enrolled_courses"] = courses_result
 
+        sync_course_response, sync_courses_result = call(
+            "core_course_get_enrolled_courses_by_timeline_classification",
+            {
+                "classification": "all",
+                "limit": 100,
+                "offset": 0,
+                "sort": "fullname ASC",
+            },
+        )
+        sync_courses = (
+            sync_course_response.get("courses")
+            if isinstance(sync_course_response, dict)
+            else None
+        )
+        if isinstance(sync_courses, list):
+            sync_courses_result["course_count"] = len(sync_courses)
+        elif sync_courses_result["ok"]:
+            sync_courses_result["ok"] = False
+            sync_courses_result["reason"] = "unexpected_response_shape"
+        results["sync_course_list"] = sync_courses_result
+
+        candidate_courses = sync_courses if isinstance(sync_courses, list) else courses
+
         sample_course_id = (
             next(
                 (
                     course.get("id")
-                    for course in courses or []
+                    for course in candidate_courses or []
                     if isinstance(course, dict)
                     and type(course.get("id")) is int
                     and course["id"] > 1
                 ),
                 None,
             )
-            if isinstance(courses, list)
+            if isinstance(candidate_courses, list)
             else None
         )
         if sample_course_id is not None:
+            course_state, course_state_result = call(
+                "core_courseformat_get_state",
+                {"courseid": sample_course_id},
+            )
+            if isinstance(course_state, dict):
+                state_sections = course_state.get("sections")
+                if isinstance(state_sections, list):
+                    course_state_result["section_count"] = len(state_sections)
+            results["course_state"] = course_state_result
+
+            contents, contents_result = call(
+                "core_course_get_contents",
+                {"courseid": sample_course_id},
+            )
+            if isinstance(contents, list):
+                contents_result["section_count"] = len(contents)
+                contents_result["module_count"] = sum(
+                    len(section["modules"])
+                    for section in contents
+                    if isinstance(section, dict) and isinstance(section.get("modules"), list)
+                )
+            results["course_contents"] = contents_result
+
             updates, updates_result = call(
                 "core_course_get_updates_since",
                 {"courseid": sample_course_id, "since": 0},
@@ -732,9 +778,89 @@ class MoodleStructuredDatesClient:
                     else 0
                 )
             results["course_updates"] = updates_result
+
+            course_ids = {"courseids[0]": sample_course_id}
+            urls, urls_result = call("mod_url_get_urls_by_courses", course_ids)
+            if isinstance(urls, dict) and isinstance(urls.get("urls"), list):
+                urls_result["url_count"] = len(urls["urls"])
+            results["url_activities"] = urls_result
+
+            assignments, assignments_result = call("mod_assign_get_assignments", course_ids)
+            assignment_courses = (
+                assignments.get("courses") if isinstance(assignments, dict) else None
+            )
+            assignment_items = (
+                [
+                    assignment
+                    for course in assignment_courses
+                    if isinstance(course, dict) and isinstance(course.get("assignments"), list)
+                    for assignment in course["assignments"]
+                    if isinstance(assignment, dict)
+                ]
+                if isinstance(assignment_courses, list)
+                else []
+            )
+            assignments_result["assignment_count"] = len(assignment_items)
+            results["assignments"] = assignments_result
+
+            assignment_id = next(
+                (
+                    assignment.get("id")
+                    for assignment in assignment_items
+                    if type(assignment.get("id")) is int and assignment["id"] > 0
+                ),
+                None,
+            )
+            if assignment_id is not None:
+                _, submission_result = call(
+                    "mod_assign_get_submission_status",
+                    {"assignid": assignment_id},
+                )
+                results["assignment_submission"] = submission_result
+            else:
+                results["assignment_submission"] = {
+                    "function": "mod_assign_get_submission_status",
+                    "ok": False,
+                    "reason": "no_assignment_in_sample_course",
+                }
+
+            quizzes, quizzes_result = call("mod_quiz_get_quizzes_by_courses", course_ids)
+            if isinstance(quizzes, dict) and isinstance(quizzes.get("quizzes"), list):
+                quizzes_result["quiz_count"] = len(quizzes["quizzes"])
+            results["quizzes"] = quizzes_result
         else:
+            results["course_state"] = {
+                "function": "core_courseformat_get_state",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["course_contents"] = {
+                "function": "core_course_get_contents",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
             results["course_updates"] = {
                 "function": "core_course_get_updates_since",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["url_activities"] = {
+                "function": "mod_url_get_urls_by_courses",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["assignments"] = {
+                "function": "mod_assign_get_assignments",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["assignment_submission"] = {
+                "function": "mod_assign_get_submission_status",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["quizzes"] = {
+                "function": "mod_quiz_get_quizzes_by_courses",
                 "ok": False,
                 "reason": "no_enrolled_course_to_probe",
             }
@@ -751,6 +877,35 @@ class MoodleStructuredDatesClient:
         if isinstance(events, dict) and isinstance(events.get("events"), list):
             events_result["event_count"] = len(events["events"])
         results["calendar_action_events"] = events_result
+
+        events_for_user, events_for_user_result = call(
+            "core_calendar_get_calendar_action_events_by_timesort",
+            {
+                "timesortfrom": now - 30 * 24 * 60 * 60,
+                "timesortto": now + 90 * 24 * 60 * 60,
+                "limitnum": 50,
+                "limittononsuspendedevents": 1,
+                "userid": user_id,
+            },
+        )
+        if isinstance(events_for_user, dict) and isinstance(events_for_user.get("events"), list):
+            events_for_user_result["event_count"] = len(events_for_user["events"])
+        results["calendar_action_events_explicit_user"] = events_for_user_result
+
+        current = datetime.fromtimestamp(now, UTC)
+        _, monthly_result = call(
+            "core_calendar_get_calendar_monthly_view",
+            {
+                "year": current.year,
+                "month": current.month,
+                "courseid": 1,
+                "categoryid": 0,
+                "includenavigation": 0,
+                "mini": 0,
+                "day": 1,
+            },
+        )
+        results["calendar_monthly_view"] = monthly_result
         return results
 
     def fetch_diario_url_targets(self, *, webservice_token: str, term: str) -> dict[int, str]:

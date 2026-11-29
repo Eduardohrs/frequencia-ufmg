@@ -113,6 +113,23 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
         ),
         _Response(
             json.dumps(
+                {"courses": [{"id": 3701, "fullname": "Private course"}], "nextoffset": 0}
+            ).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"sections": [{"id": 1}]}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps([{"id": 1, "modules": [{"id": 80}, {"id": 81}]}]).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps(
                 {
                     "instances": [
                         {
@@ -126,9 +143,35 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
             content_type="application/json",
         ),
         _Response(
-            json.dumps(
-                {"events": [{"name": "Private event"}], "firstid": 9, "lastid": 9}
-            ).encode(),
+            json.dumps({"urls": [{"id": 80, "name": "Private resource"}]}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"courses": [{"assignments": [{"id": 77}]}]}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"lastattempt": {}}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(
+            json.dumps({"quizzes": [{"id": 91, "name": "Private quiz"}]}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"exception": "moodle_exception", "errorcode": "invalidrecord"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"events": [{"name": "Private event"}], "firstid": 9, "lastid": 9}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
+            json.dumps({"weeks": []}).encode(),
             endpoint,
             content_type="application/json",
         ),
@@ -142,12 +185,24 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
 
     assert result["site_info"]["ok"] is True
     assert result["enrolled_courses"]["course_count"] == 2
+    assert result["sync_course_list"]["course_count"] == 1
+    assert result["course_state"]["section_count"] == 1
+    assert result["course_contents"]["section_count"] == 1
+    assert result["course_contents"]["module_count"] == 2
     assert result["course_updates"]["changed_module_count"] == 1
-    assert result["calendar_action_events"]["event_count"] == 1
-    assert len(opener.requests) == 4
+    assert result["url_activities"]["url_count"] == 1
+    assert result["assignments"]["assignment_count"] == 1
+    assert result["assignment_submission"]["ok"] is True
+    assert result["quizzes"]["quiz_count"] == 1
+    assert result["calendar_action_events"]["reason"] == "invalidrecord"
+    assert result["calendar_action_events_explicit_user"]["event_count"] == 1
+    assert result["calendar_monthly_view"]["ok"] is True
+    assert len(opener.requests) == 13
     serialized_result = json.dumps(result)
     assert "Private course" not in serialized_result
     assert "Private event" not in serialized_result
+    assert "Private resource" not in serialized_result
+    assert "Private quiz" not in serialized_result
     assert "private-user" not in serialized_result
     assert "T" * 32 not in serialized_result
 
@@ -157,8 +212,17 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
     assert functions == [
         "core_webservice_get_site_info",
         "core_enrol_get_users_courses",
+        "core_course_get_enrolled_courses_by_timeline_classification",
+        "core_courseformat_get_state",
+        "core_course_get_contents",
         "core_course_get_updates_since",
+        "mod_url_get_urls_by_courses",
+        "mod_assign_get_assignments",
+        "mod_assign_get_submission_status",
+        "mod_quiz_get_quizzes_by_courses",
         "core_calendar_get_calendar_action_events_by_timesort",
+        "core_calendar_get_calendar_action_events_by_timesort",
+        "core_calendar_get_calendar_monthly_view",
     ]
 
 
@@ -228,10 +292,21 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
             content_type="application/json",
         ),
         _Response(
+            json.dumps({"courses": [], "nextoffset": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(
             json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
             endpoint,
             content_type="application/json",
         ),
+        _Response(
+            json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(json.dumps({"weeks": []}).encode(), endpoint, content_type="application/json"),
     ]
     empty_catalog = MoodleStructuredDatesClient(
         opener=_Opener(empty_catalog_responses)
@@ -249,13 +324,35 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
         _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
         _Response(
+            json.dumps({"courses": None}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(
+            json.dumps({"not": "sections"}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(
+            json.dumps({"not": "a list"}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(
             json.dumps({"instances": None}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(json.dumps({"urls": None}).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"courses": None}).encode(), endpoint, content_type="application/json"
+        ),
+        _Response(
+            json.dumps({"quizzes": None}).encode(), endpoint, content_type="application/json"
         ),
         _Response(
             json.dumps({"events": None, "firstid": 0, "lastid": 0}).encode(),
             endpoint,
             content_type="application/json",
         ),
+        _Response(
+            json.dumps({"events": None, "firstid": 0, "lastid": 0}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(json.dumps({"weeks": []}).encode(), endpoint, content_type="application/json"),
     ]
     malformed_updates = MoodleStructuredDatesClient(
         opener=_Opener(malformed_updates_responses)
@@ -265,13 +362,29 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
         now=1_800_000_000,
     )
     assert malformed_updates["course_updates"]["changed_module_count"] == 0
+    assert malformed_updates["sync_course_list"]["reason"] == "unexpected_response_shape"
     assert "event_count" not in malformed_updates["calendar_action_events"]
 
     failed_updates_responses = [
         _Response(json.dumps({"userid": 123}).encode(), endpoint, content_type="application/json"),
         _Response(json.dumps([{"id": 3701}]).encode(), endpoint, content_type="application/json"),
         _Response(
+            json.dumps({"exception": "moodle_exception", "errorcode": "invalidtoken"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+        _Response(json.dumps([]).encode(), endpoint, content_type="application/json"),
+        _Response(
             json.dumps({"exception": "moodle_exception", "errorcode": "accessdenied"}).encode(),
+            endpoint,
+            content_type="application/json",
+        ),
+        _Response(json.dumps({"urls": []}).encode(), endpoint, content_type="application/json"),
+        _Response(json.dumps({"courses": []}).encode(), endpoint, content_type="application/json"),
+        _Response(json.dumps({"quizzes": []}).encode(), endpoint, content_type="application/json"),
+        _Response(
+            json.dumps({"events": [], "firstid": 0, "lastid": 0}).encode(),
             endpoint,
             content_type="application/json",
         ),
@@ -280,6 +393,7 @@ def test_mobile_read_function_probe_handles_missing_userid_and_empty_course_cata
             endpoint,
             content_type="application/json",
         ),
+        _Response(json.dumps({"weeks": []}).encode(), endpoint, content_type="application/json"),
     ]
     failed_updates = MoodleStructuredDatesClient(
         opener=_Opener(failed_updates_responses)
