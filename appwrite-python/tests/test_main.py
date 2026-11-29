@@ -116,9 +116,10 @@ def test_telemetry_entity_identity_includes_explicit_request_id() -> None:
     first = function._telemetry_entity_id({"request_id": "request-a"})
     second = function._telemetry_entity_id({"request_id": "request-b"})
     assert first != second
-    assert function._telemetry_entity_id(
-        {"course_id": "course-1", "request_id": "request-a"}
-    ) == "course-1:request:request-a"
+    assert (
+        function._telemetry_entity_id({"course_id": "course-1", "request_id": "request-a"})
+        == "course-1:request:request-a"
+    )
 
 
 def test_official_calendar_preview_and_apply_routes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1131,9 +1132,7 @@ def test_moodle_content_discovery_returns_candidates_but_logs_only_counts(
             assert user_id == "user" and now > 0
             return result
 
-    monkeypatch.setattr(
-        function, "_moodle_content_discovery_service", lambda *_, **__: Service()
-    )
+    monkeypatch.setattr(function, "_moodle_content_discovery_service", lambda *_, **__: Service())
     context = FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content"))
 
     body = function.main(context)["body"]
@@ -1270,6 +1269,7 @@ def test_moodle_content_discovery_sanitizes_failures(
         monkeypatch.setattr(
             function, "_moodle_content_discovery_service", lambda *_, **__: Service()
         )
+
     result = function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content")))
     assert result["status"] == status
     assert result["body"] == {"error": error}
@@ -1284,9 +1284,7 @@ def test_moodle_content_discovery_logs_safe_failure_classification(
         def discover(self, *_args: Any, **_kwargs: Any) -> None:
             raise ValueError("private upstream detail")
 
-    monkeypatch.setattr(
-        function, "_moodle_content_discovery_service", lambda *_, **__: Service()
-    )
+    monkeypatch.setattr(function, "_moodle_content_discovery_service", lambda *_, **__: Service())
     context = FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content"))
 
     function.main(context)
@@ -1422,6 +1420,116 @@ def test_moodle_mobile_capability_factory_uses_server_dependencies(
     assert service._sessions is values["sessions"]
     assert service._client is values["client"]
     assert service._tokens is values["tokens"]
+
+
+def test_moodle_token_diagnostics_uses_saved_token_and_returns_safe_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+
+    class Tokens:
+        webservice_token = "T" * 32
+        term = "2026-2"
+
+    class TokenStore:
+        def load(self, user_id: str, *, now: int) -> Tokens:
+            assert user_id == "user-1"
+            assert now > 0
+            return Tokens()
+
+    class Service:
+        def probe_mobile_read_functions(self, **kwargs: object) -> dict[str, object]:
+            assert kwargs["webservice_token"] == "T" * 32
+            assert kwargs["term"] == "2026-2"
+            return {
+                "site_info": {"function": "core_webservice_get_site_info", "ok": True},
+                "enrolled_courses": {
+                    "function": "core_enrol_get_users_courses",
+                    "ok": True,
+                    "course_count": 9,
+                },
+            }
+
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: TokenStore())
+    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: Service())
+    context = FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics"))
+
+    result = function.main(context)
+
+    assert result["status"] == 200
+    assert result["body"]["enrolled_courses"]["course_count"] == 9
+    assert "T" * 32 not in json.dumps(result)
+    assert "T" * 32 not in json.dumps(context.logs)
+    assert json.loads(context.logs[0])["event"] == "moodle_token_diagnostics_completed"
+
+
+def test_moodle_token_diagnostics_requires_auth_and_empty_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejection = {"status": 401}
+    monkeypatch.setattr(function, "_authentication", lambda *_: (None, rejection))
+    assert (
+        function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics")))
+        is rejection
+    )
+
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+    response = function.main(
+        FakeContext(
+            FakeRequest(
+                "POST",
+                "/v1/ufmg/moodle/token-diagnostics",
+                body_json={"function": "arbitrary"},
+            )
+        )
+    )
+    assert response["status"] == 400
+    assert response["body"] == {"error": "moodle_token_diagnostics_rejected"}
+
+
+@pytest.mark.parametrize(
+    ("store_error", "probe_error", "status", "code"),
+    [
+        (None, None, 401, "moodle_authorization_required"),
+        (MoodleAuthorizationRequired(), None, 401, "moodle_authorization_required"),
+        (None, MoodleUnavailable(timed_out=True), 503, "moodle_unavailable"),
+        (None, InvalidMoodleResponse("site_info_rejected"), 502, "moodle_response_invalid"),
+        (MoodleTokenStoreUnavailable(), None, 503, "moodle_token_store_unavailable"),
+    ],
+)
+def test_moodle_token_diagnostics_sanitizes_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    store_error: Exception | None,
+    probe_error: Exception | None,
+    status: int,
+    code: str,
+) -> None:
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+
+    class Tokens:
+        webservice_token = "T" * 32
+        term = "2026-2"
+
+    class TokenStore:
+        def load(self, _user_id: str, *, now: int) -> Tokens | None:
+            assert now > 0
+            if store_error:
+                raise store_error
+            return None if store_error is None and probe_error is None else Tokens()
+
+    class Service:
+        def probe_mobile_read_functions(self, **_kwargs: object) -> dict[str, object]:
+            if probe_error:
+                raise probe_error
+            return {}
+
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: TokenStore())
+    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: Service())
+    result = function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics")))
+
+    assert result["status"] == status
+    assert result["body"]["error"] == code
+    assert "T" * 32 not in json.dumps(result)
 
 
 def test_moodle_material_files_route_returns_only_direct_file_metadata(
@@ -2276,7 +2384,7 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
             *dependencies: object,
             calendar_state: object = None,
             telemetry: object = None,
-                persistence_workers: int = 1,
+            persistence_workers: int = 1,
         ) -> None:
             nonlocal captured
             captured = dependencies
@@ -3279,9 +3387,7 @@ def test_firestore_telemetry_aggregates_without_identifiers(
 
 def test_firestore_telemetry_forwards_each_dependency_event_with_sequence():
     events: list[tuple[str, dict[str, object]]] = []
-    metrics = function._RequestMetrics(
-        lambda event, fields: events.append((event, dict(fields)))
-    )
+    metrics = function._RequestMetrics(lambda event, fields: events.append((event, dict(fields))))
 
     metrics.record(
         "firestore_request_completed",

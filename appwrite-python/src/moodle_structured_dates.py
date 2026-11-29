@@ -598,9 +598,162 @@ class MoodleStructuredDatesClient:
             },
         )
 
-    def fetch_diario_url_targets(
-        self, *, webservice_token: str, term: str
-    ) -> dict[int, str]:
+    def probe_mobile_read_functions(
+        self,
+        *,
+        webservice_token: str,
+        term: str,
+        now: int,
+    ) -> dict[str, object]:
+        """Check which read APIs the saved Moodle mobile service actually allows.
+
+        The probe deliberately returns counts and stable error codes only. It
+        never returns course names, event titles, user details, or credentials.
+        """
+
+        _validate_token(webservice_token)
+        root = _moodle_root(term)
+        path = f"{root}/webservice/rest/server.php"
+
+        def call(function: str, args: dict[str, object]) -> tuple[object | None, dict[str, object]]:
+            started = perf_counter()
+            form: dict[str, object] = {
+                "moodlewsrestformat": "json",
+                "wsfunction": function,
+                "wstoken": webservice_token,
+            }
+            form.update(args)
+            try:
+                body, final_url, content_type = self._open(
+                    Request(
+                        f"{MOODLE_ORIGIN}{path}",
+                        data=urlencode(form, doseq=True).encode(),
+                        headers={
+                            "Content-Type": "application/x-www-form-urlencoded",
+                            "Accept": "application/json",
+                        },
+                        method="POST",
+                    )
+                )
+                _require_json_endpoint(final_url, content_type, path)
+            except MoodleUnavailable as error:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "timeout" if error.timed_out else "upstream_unavailable",
+                    "upstream_status": error.upstream_status,
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
+            except InvalidMoodleResponse as error:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": error.reason,
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
+            duration_ms = round((perf_counter() - started) * 1000)
+            try:
+                value = json.loads(body)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "invalid_json",
+                    "duration_ms": duration_ms,
+                    "response_bytes": len(body),
+                }
+            if isinstance(value, dict) and "exception" in value:
+                errorcode = value.get("errorcode")
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": errorcode if isinstance(errorcode, str) else "moodle_exception",
+                    "duration_ms": duration_ms,
+                    "response_bytes": len(body),
+                }
+            return value, {
+                "function": function,
+                "ok": True,
+                "duration_ms": duration_ms,
+                "response_bytes": len(body),
+            }
+
+        site_info, site_result = call("core_webservice_get_site_info", {})
+        results: dict[str, object] = {"site_info": site_result}
+        if not isinstance(site_info, dict) or not site_result["ok"]:
+            return results
+        user_id = site_info.get("userid")
+        if type(user_id) is not int or user_id < 1:
+            results["site_info"] = {**site_result, "ok": False, "reason": "missing_user_id"}
+            return results
+
+        courses, courses_result = call(
+            "core_enrol_get_users_courses",
+            {"userid": user_id, "returnusercount": 0},
+        )
+        if isinstance(courses, list):
+            courses_result["course_count"] = len(courses)
+        results["enrolled_courses"] = courses_result
+
+        sample_course_id = (
+            next(
+                (
+                    course.get("id")
+                    for course in courses or []
+                    if isinstance(course, dict)
+                    and type(course.get("id")) is int
+                    and course["id"] > 1
+                ),
+                None,
+            )
+            if isinstance(courses, list)
+            else None
+        )
+        if sample_course_id is not None:
+            updates, updates_result = call(
+                "core_course_get_updates_since",
+                {"courseid": sample_course_id, "since": 0},
+            )
+            if isinstance(updates, dict):
+                instances = updates.get("instances")
+                updates_result["changed_module_count"] = (
+                    len(
+                        {
+                            item.get("id")
+                            for item in instances
+                            if isinstance(item, dict)
+                            and type(item.get("id")) is int
+                            and item["id"] > 0
+                            and isinstance(item.get("updates"), list)
+                            and item["updates"]
+                        }
+                    )
+                    if isinstance(instances, list)
+                    else 0
+                )
+            results["course_updates"] = updates_result
+        else:
+            results["course_updates"] = {
+                "function": "core_course_get_updates_since",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+
+        events, events_result = call(
+            "core_calendar_get_calendar_action_events_by_timesort",
+            {
+                "timesortfrom": now - 30 * 24 * 60 * 60,
+                "timesortto": now + 90 * 24 * 60 * 60,
+                "limitnum": 50,
+                "limittononsuspendedevents": 1,
+            },
+        )
+        if isinstance(events, dict) and isinstance(events.get("events"), list):
+            events_result["event_count"] = len(events["events"])
+        results["calendar_action_events"] = events_result
+        return results
+
+    def fetch_diario_url_targets(self, *, webservice_token: str, term: str) -> dict[int, str]:
         """Get visible Diário report links in one Moodle request, memoized per sync."""
 
         _validate_mobile_service_token(webservice_token)
@@ -1202,9 +1355,7 @@ class MoodleStructuredDatesClient:
         document_format = _require_diario_document(final_url, content_type, body)
         return delivery, body, document_format
 
-    def _open_diario_report(
-        self, request: Request, *, limit: int
-    ) -> tuple[bytes, str, str]:
+    def _open_diario_report(self, request: Request, *, limit: int) -> tuple[bytes, str, str]:
         """Retry a transient 5xx once for the idempotent Jasper GET only."""
 
         parsed = urlsplit(request.full_url)
