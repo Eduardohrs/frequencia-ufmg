@@ -3008,6 +3008,102 @@ void main() {
     },
   );
 
+  testWidgets('Avisos opens exact attendance and schedule review from Home', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'Programação Orientada a Objetos',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final session = SessionRecord(
+      id: 'pending-class',
+      startsAt: now.subtract(const Duration(days: 1)),
+      endsAt: now
+          .subtract(const Duration(days: 1))
+          .add(const Duration(hours: 2)),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.one,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final gateway = _ScheduleUFMGGateway([
+      const PythonSchedulePendency(
+        id: 'schedule-pending',
+        courseId: 'course-1',
+        courseCode: 'DCC203',
+        courseName: 'Programação Orientada a Objetos',
+        currentSchedule: 'terça, 14h',
+        newSchedule: 'quinta, 14h',
+        reason: 'schedule_changed',
+        status: 'pending',
+      ),
+    ]);
+    final sessions = _FakeSessionRepository({
+      course.id: [session],
+    });
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: sessions,
+          overviewRepository: _FakeOverviewRepository(
+            AcademicOverviewSnapshot(
+              courses: [course],
+              sessionsByCourse: {
+                course.id: [session],
+              },
+            ),
+          ),
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: gateway,
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+    final attendanceKey = const Key(
+      'pending-center-attendance-course-1-pending-class',
+    );
+    expect(find.byKey(attendanceKey), findsOneWidget);
+    expect(
+      find.byKey(const Key('pending-center-schedule-schedule-pending')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(attendanceKey));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Frequência • Programação Orientada a Objetos'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(attendanceKey), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('pending-center-schedule-schedule-pending')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Pendências de horário'), findsOneWidget);
+    expect(find.text('Programação Orientada a Objetos'), findsWidgets);
+    await tester.tap(find.text('Fechar'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'course tiles label the next item by kind, explain saldo and sem chamada',
     (tester) async {
@@ -5778,6 +5874,21 @@ class _UFMGGateway implements BackendUFMGSessionGateway {
   @override
   Future<PythonUFMGSessionStatus> disconnectUFMG() =>
       throw UnimplementedError();
+}
+
+final class _ScheduleUFMGGateway extends _UFMGGateway
+    implements BackendSchedulePendencyGateway {
+  _ScheduleUFMGGateway(this.items);
+  final List<PythonSchedulePendency> items;
+
+  @override
+  Future<List<PythonSchedulePendency>> listSchedulePendencies() async => items;
+
+  @override
+  Future<PythonSchedulePendency> decideSchedulePendency(
+    String pendencyId, {
+    required PythonScheduleDecision decision,
+  }) async => items.singleWhere((item) => item.id == pendencyId);
 }
 
 final class _ProgressUFMGGateway extends _UFMGGateway

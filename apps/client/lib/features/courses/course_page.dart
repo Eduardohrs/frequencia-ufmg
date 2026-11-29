@@ -1559,17 +1559,14 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           now: widget.now,
           logger: widget.logger,
           isLocalCopy: _usingLocalCopy,
-          syncIssues: _academicSync?.result == null
-              ? const []
-              : unifiedSyncIssues(_academicSync!.result!),
+          syncIssues: pendingCenterSyncIssues(_academicSync?.result),
           scheduleGateway: scheduleGateway is BackendSchedulePendencyGateway
               ? scheduleGateway as BackendSchedulePendencyGateway
               : null,
           onOpenAttendance: _openAttendanceRecord,
           onOpenDate: _openUpcomingEntry,
           onOpenCalendar: _openGeneralCalendar,
-          onOpenSyncIssue: () =>
-              _openUFMGConnection(reviewResult: _academicSync?.error == null),
+          onOpenSyncIssue: _openUFMGConnection,
           onReviewSchedules: _reviewSchedulePendencies,
         ),
       ),

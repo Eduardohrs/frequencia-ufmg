@@ -86,6 +86,10 @@ void main() {
       expect(row['correlationId'], 'same-sync');
     },
   );
+  test('pending center accepts both missing and completed sync state', () {
+    expect(pendingCenterSyncIssues(null), isEmpty);
+    expect(pendingCenterSyncIssues(syncResult()), isEmpty);
+  });
   test(
     'actionable course failures remain identified while unpublished plans stay quiet',
     () async {

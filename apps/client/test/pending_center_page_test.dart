@@ -220,6 +220,44 @@ void main() {
     expect(find.text('Tudo em dia.'), findsOneWidget);
   });
 
+  testWidgets('keeps the current list and logs a failed session refresh', (
+    tester,
+  ) async {
+    final course = _course();
+    final session = _session(
+      id: 'still-visible',
+      startsAt: _now.subtract(const Duration(days: 1)),
+    );
+    final logger = _Logger();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: {
+            course.id: [session],
+          },
+          datesByCourse: const {},
+          now: () => _now,
+          logger: logger,
+          loadSessions: () => Future.error(StateError('offline')),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('pending-center-attendance-course-1-still-visible')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('POO'), findsOneWidget);
+    expect(logger.errors, contains('pending_center_sessions'));
+  });
+
   testWidgets('identifies the discipline and routes its sync issue', (
     tester,
   ) async {
