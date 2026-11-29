@@ -1544,6 +1544,17 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         builder: (_) => PendingCenterPage(
           courses: _courses,
           sessionsByCourse: _sessionsByCourse,
+          loadSessions: () async {
+            final loaded = await Future.wait([
+              for (final course in _courses)
+                widget.sessionRepository.listSessions(course.id),
+            ]);
+            return {
+              for (var index = 0; index < _courses.length; index++)
+                _courses[index].id: loaded[index],
+            };
+          },
+          loadSessionsOnOpen: !_usingOverviewSnapshot,
           datesByCourse: _datesByCourse,
           now: widget.now,
           logger: widget.logger,

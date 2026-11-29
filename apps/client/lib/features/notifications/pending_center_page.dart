@@ -28,6 +28,8 @@ class PendingCenterPage extends StatefulWidget {
     required this.onOpenCalendar,
     required this.onOpenSyncIssue,
     required this.onReviewSchedules,
+    this.loadSessions,
+    this.loadSessionsOnOpen = false,
     this.scheduleGateway,
     this.syncIssues = const [],
     this.isLocalCopy = false,
@@ -49,6 +51,8 @@ class PendingCenterPage extends StatefulWidget {
   final Future<void> Function() onOpenCalendar;
   final Future<void> Function() onOpenSyncIssue;
   final Future<void> Function(String? pendencyId) onReviewSchedules;
+  final Future<Map<String, List<SessionRecord>>> Function()? loadSessions;
+  final bool loadSessionsOnOpen;
 
   @override
   State<PendingCenterPage> createState() => _PendingCenterPageState();
@@ -56,6 +60,10 @@ class PendingCenterPage extends StatefulWidget {
 
 class _PendingCenterPageState extends State<PendingCenterPage> {
   List<PythonSchedulePendency> _schedulePendencies = const [];
+  late Map<String, List<SessionRecord>> _sessionsByCourse = {
+    for (final entry in widget.sessionsByCourse.entries)
+      entry.key: List<SessionRecord>.of(entry.value),
+  };
   bool _loadingSchedules = false;
   bool _scheduleLoadFailed = false;
 
@@ -63,6 +71,22 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   void initState() {
     super.initState();
     unawaited(_loadSchedules());
+    if (widget.loadSessionsOnOpen) unawaited(_refreshSessions());
+  }
+
+  Future<void> _refreshSessions() async {
+    final load = widget.loadSessions;
+    if (load == null) return;
+    try {
+      final sessions = await load();
+      if (mounted) setState(() => _sessionsByCourse = sessions);
+    } catch (error, stack) {
+      unawaited(
+        widget.logger
+            .recordError(error, stack, context: 'pending_center_sessions')
+            .catchError((_) => null),
+      );
+    }
   }
 
   Future<void> _loadSchedules() async {
@@ -100,6 +124,26 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     await _loadSchedules();
   }
 
+  Future<void> _openAttendance(PendingAttendanceItem item) async {
+    await widget.onOpenAttendance(item.course, item.session);
+    await _refreshSessions();
+  }
+
+  List<AcademicSyncIssue> get _visibleSyncIssues {
+    final hasScheduleSnapshot =
+        widget.scheduleGateway != null &&
+        !_loadingSchedules &&
+        !_scheduleLoadFailed;
+    return widget.syncIssues
+        .where(
+          (issue) =>
+              issue.stage != 'schedule' ||
+              !hasScheduleSnapshot ||
+              _schedulePendencies.isNotEmpty,
+        )
+        .toList(growable: false);
+  }
+
   List<PendingAttendanceItem> _attendancePendencies() {
     final location = tz.getLocation('America/Sao_Paulo');
     final localNow = tz.TZDateTime.from(widget.now(), location);
@@ -108,7 +152,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     for (final course in widget.courses) {
       if (!course.tracksAttendance) continue;
       for (final session
-          in widget.sessionsByCourse[course.id] ?? const <SessionRecord>[]) {
+          in _sessionsByCourse[course.id] ?? const <SessionRecord>[]) {
         final local = tz.TZDateTime.from(session.startsAt, location);
         final day = DateTime(local.year, local.month, local.day);
         if (session.calendarStatus.requiresAttendance &&
@@ -129,7 +173,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     for (final course in widget.courses) {
       for (final entry in courseAgenda(
         course,
-        widget.sessionsByCourse[course.id] ?? const <SessionRecord>[],
+        _sessionsByCourse[course.id] ?? const <SessionRecord>[],
         widget.datesByCourse[course.id] ?? const <PythonMoodleDate>[],
       )) {
         if (!entry.startsAt.isBefore(start) && entry.startsAt.isBefore(end)) {
@@ -176,7 +220,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     final hasActionable =
         attendance.isNotEmpty ||
         _schedulePendencies.isNotEmpty ||
-        widget.syncIssues.isNotEmpty;
+        _visibleSyncIssues.isNotEmpty;
     return AdaptiveAppShell(
       externalNavigation: true,
       title: 'Avisos',
@@ -196,9 +240,9 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
               icon: Icons.check_circle_outline,
               message: 'Tudo em dia.',
             ),
-          if (widget.syncIssues.isNotEmpty) ...[
+          if (_visibleSyncIssues.isNotEmpty) ...[
             _SectionTitle('Sincronização'),
-            for (final issue in widget.syncIssues)
+            for (final issue in _visibleSyncIssues)
               Card(
                 key: Key(
                   'pending-center-sync-${issue.stage}-${issue.courseId.isEmpty ? issue.courseCode : issue.courseId}',
@@ -266,9 +310,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                   title: Text(item.course.displayName),
                   subtitle: Text(_attendanceDate(item.session.startsAt)),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => unawaited(
-                    widget.onOpenAttendance(item.course, item.session),
-                  ),
+                  onTap: () => unawaited(_openAttendance(item)),
                 ),
               ),
           ],

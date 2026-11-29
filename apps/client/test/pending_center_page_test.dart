@@ -22,16 +22,20 @@ CourseRecord _course() => CourseRecord(
   updatedAt: _now,
 );
 
-SessionRecord _session({required String id, required DateTime startsAt}) =>
-    SessionRecord(
-      id: id,
-      startsAt: startsAt,
-      endsAt: startsAt.add(const Duration(hours: 2)),
-      lessonCount: QuantidadeAulas.two,
-      callCount: NumeroChamadas.one,
-      createdAt: _now,
-      updatedAt: _now,
-    );
+SessionRecord _session({
+  required String id,
+  required DateTime startsAt,
+  int? absences,
+}) => SessionRecord(
+  id: id,
+  startsAt: startsAt,
+  endsAt: startsAt.add(const Duration(hours: 2)),
+  lessonCount: QuantidadeAulas.two,
+  callCount: NumeroChamadas.one,
+  absences: absences,
+  createdAt: _now,
+  updatedAt: _now,
+);
 
 PythonMoodleDate _date() => PythonMoodleDate(
   id: 'moodle-activity-7',
@@ -127,6 +131,93 @@ void main() {
     );
     expect(find.text('Tudo em dia.'), findsOneWidget);
     expect(find.text('Sem prazos próximos.'), findsOneWidget);
+  });
+
+  testWidgets('loads attendance from separate reads when overview is absent', (
+    tester,
+  ) async {
+    final course = _course();
+    final session = _session(
+      id: 'fallback-pending',
+      startsAt: _now.subtract(const Duration(days: 1)),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          loadSessions: () async => {
+            course.id: [session],
+          },
+          loadSessionsOnOpen: true,
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(
+        const Key('pending-center-attendance-course-1-fallback-pending'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+  });
+
+  testWidgets('removes corrected attendance after returning to Avisos', (
+    tester,
+  ) async {
+    final course = _course();
+    var current = _session(
+      id: 'corrected-pending',
+      startsAt: _now.subtract(const Duration(days: 1)),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: {
+            course.id: [current],
+          },
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          loadSessions: () async => {
+            course.id: [current],
+          },
+          onOpenAttendance: (_, _) async {
+            current = _session(
+              id: 'corrected-pending',
+              startsAt: current.startsAt,
+              absences: 0,
+            );
+          },
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final key = const Key(
+      'pending-center-attendance-course-1-corrected-pending',
+    );
+    expect(find.byKey(key), findsOneWidget);
+
+    await tester.tap(find.byKey(key));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(key), findsNothing);
+    expect(find.text('Tudo em dia.'), findsOneWidget);
   });
 
   testWidgets('identifies the discipline and routes its sync issue', (
@@ -277,6 +368,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.readCount, 2);
     expect(find.text('Não foi possível carregar as mudanças'), findsNothing);
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+
+  testWidgets('hides historical schedule notice after no open change remains', (
+    tester,
+  ) async {
+    final course = _course();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: const {},
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          scheduleGateway: _ScheduleGateway(),
+          syncIssues: const [
+            AcademicSyncIssue(
+              'course-1',
+              'DCC203',
+              'schedule',
+              'schedule_review',
+            ),
+          ],
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Há uma mudança de horário para revisar.'), findsNothing);
+    expect(
+      find.byKey(const Key('pending-center-sync-schedule-course-1')),
+      findsNothing,
+    );
     expect(find.text('Tudo em dia.'), findsOneWidget);
   });
 }
