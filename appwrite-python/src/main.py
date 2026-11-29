@@ -2538,6 +2538,7 @@ def _moodle_date_import_service(
         _course_repository(headers, user_id),
         AcademicDateRepository(_firestore(headers, user_id)),
         calendar_state=MoodleCalendarState(_firestore(headers, user_id), telemetry=telemetry),
+        tokens=RequestCachedMoodleTokenStore(_moodle_token_store(headers)),
         persistence_workers=_moodle_date_persistence_workers(),
         telemetry=telemetry,
     )
@@ -2661,6 +2662,7 @@ def _moodle_sync_service(
             courses,
             AcademicDateRepository(firestore),
             calendar_state=MoodleCalendarState(firestore, telemetry=telemetry),
+            tokens=moodle_tokens,
             persistence_workers=_moodle_date_persistence_workers(),
             telemetry=telemetry,
         ),
@@ -2669,6 +2671,7 @@ def _moodle_sync_service(
             client,
             courses,
             activity_catalog,
+            tokens=moodle_tokens,
             telemetry=telemetry,
         ),
         MoodleMobileCapabilityService(
@@ -2735,6 +2738,7 @@ def _unified_academic_sync_service(
             courses,
             dates,
             calendar_state=MoodleCalendarState(firestore, telemetry=telemetry),
+            tokens=moodle_tokens,
             persistence_workers=_moodle_date_persistence_workers(),
             telemetry=telemetry,
         ),
@@ -2747,6 +2751,7 @@ def _unified_academic_sync_service(
             courses,
             dates,
             calendar_state=MoodleCalendarState(firestore, telemetry=telemetry),
+            tokens=moodle_tokens,
             persistence_workers=_moodle_date_persistence_workers(),
             telemetry=telemetry,
         ),
@@ -2755,6 +2760,7 @@ def _unified_academic_sync_service(
             client,
             courses,
             activity_catalog,
+            tokens=moodle_tokens,
             telemetry=telemetry,
         ),
         MoodleMobileCapabilityService(
@@ -2818,6 +2824,7 @@ def _moodle_content_discovery_service(
         MoodleStructuredDatesClient(telemetry=telemetry),
         _course_repository(headers, user_id),
         _moodle_material_catalog_repository(headers, user_id),
+        tokens=RequestCachedMoodleTokenStore(_moodle_token_store(headers)),
         telemetry=telemetry,
     )
 

@@ -35,7 +35,6 @@ class _Tokens(Protocol):
 
     def delete(self, user_id: str) -> None: ...
 
-
 class MoodleMobileCapabilityService:
     def __init__(self, sessions: _Sessions, client: _Client, tokens: _Tokens) -> None:
         self._sessions = sessions

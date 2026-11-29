@@ -2219,19 +2219,24 @@ def test_moodle_content_discovery_factory_uses_server_dependencies(
         "client": object(),
         "courses": object(),
         "catalog": object(),
+        "tokens": object(),
     }
     captured: tuple[object, ...] = ()
+    options: dict[str, object] = {}
     monkeypatch.setattr(function, "_ufmg_session_store", lambda _: values["sessions"])
     monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: values["client"])
     monkeypatch.setattr(function, "_course_repository", lambda *_: values["courses"])
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
+    monkeypatch.setattr(function, "RequestCachedMoodleTokenStore", lambda value: value)
     monkeypatch.setattr(
         function, "_moodle_material_catalog_repository", lambda *_: values["catalog"]
     )
 
     class Service:
         def __init__(self, *dependencies: object, **_: object) -> None:
-            nonlocal captured
+            nonlocal captured, options
             captured = dependencies
+            options = _
 
     monkeypatch.setattr(function, "MoodleContentDiscoveryService", Service)
     assert function._moodle_content_discovery_service({}, "user").__class__ is Service
@@ -2241,6 +2246,7 @@ def test_moodle_content_discovery_factory_uses_server_dependencies(
         values["courses"],
         values["catalog"],
     )
+    assert options["tokens"] is values["tokens"]
 
 
 def test_moodle_material_catalog_factory_uses_server_dependencies(
@@ -2370,11 +2376,15 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
         "courses": object(),
         "firestore": object(),
         "dates": object(),
+        "tokens": object(),
     }
     captured: tuple[object, ...] = ()
+    captured_tokens: object = None
     monkeypatch.setattr(function, "_ufmg_session_store", lambda _headers: values["sessions"])
     monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: values["client"])
     monkeypatch.setattr(function, "_course_repository", lambda *_: values["courses"])
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
+    monkeypatch.setattr(function, "RequestCachedMoodleTokenStore", lambda value: value)
     monkeypatch.setattr(function, "_firestore", lambda *_: values["firestore"])
     monkeypatch.setattr(function, "AcademicDateRepository", lambda value: values["dates"])
 
@@ -2385,9 +2395,12 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
             calendar_state: object = None,
             telemetry: object = None,
             persistence_workers: int = 1,
+            tokens: object = None,
+            **_: object,
         ) -> None:
-            nonlocal captured
+            nonlocal captured, captured_tokens
             captured = dependencies
+            captured_tokens = tokens
 
     monkeypatch.setattr(function, "MoodleDateImportService", Service)
     assert function._moodle_date_import_service({}, "user").__class__ is Service
@@ -2397,6 +2410,7 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
         values["courses"],
         values["dates"],
     )
+    assert captured_tokens is values["tokens"]
 
 
 @pytest.mark.parametrize(

@@ -331,6 +331,21 @@ class RequestCachedMoodleTokenStore:
             self._store.delete(user_id)
             self._cache.pop(user_id, None)
 
+    def delete_if_webservice_token_matches(self, user_id: str, rejected_token: str) -> bool:
+        """Invalidate only the token that Moodle actually rejected.
+
+        Sync stages share this request-scoped store. Keeping the comparison
+        and deletion under the same lock prevents a late 401 from deleting a
+        replacement token saved after the rejected request started.
+        """
+        with self._lock:
+            cached = self._cache.get(user_id)
+            if cached is None or cached.webservice_token != rejected_token:
+                return False
+            self._store.delete(user_id)
+            self._cache.pop(user_id, None)
+            return True
+
 
 def _validate(
     user_id: str,
