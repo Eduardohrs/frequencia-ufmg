@@ -1,9 +1,15 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
 
 from moodle_content_discovery import MoodleContentDiscoveryService
+from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
+from moodle_token_store import (
+    MoodleAuthorizationRequired,
+    MoodleTokens,
+    MoodleTokenStoreUnavailable,
+)
 from ufmg_session_store import UFMGReauthenticationRequired
 
 
@@ -81,6 +87,35 @@ class _Client:
         ]
 
 
+class _Tokens:
+    def __init__(self, value: MoodleTokens | None, error: Exception | None = None) -> None:
+        self.value = value
+        self.error = error
+        self.deleted = False
+
+    def load(self, user_id: str, *, now: int) -> MoodleTokens | None:
+        assert user_id == "user"
+        assert now == 123
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def delete(self, user_id: str) -> None:
+        assert user_id == "user"
+        self.deleted = True
+        self.value = None
+
+
+def _tokens() -> MoodleTokens:
+    return MoodleTokens(
+        webservice_token="W" * 32,
+        private_token="P" * 32,
+        term="2026-2",
+        created_at=1,
+        expires_at=10_000,
+    )
+
+
 def test_discovery_links_candidates_to_local_courses_and_returns_counts() -> None:
     catalog = _Catalog()
     result = MoodleContentDiscoveryService(_Sessions(), _Client(), _Courses(), catalog).discover(
@@ -134,6 +169,117 @@ def test_discovery_links_candidates_to_local_courses_and_returns_counts() -> Non
     assert catalog.courses == result["courses"]
 
 
+def test_discovery_uses_saved_moodle_token_without_loading_ufmg_session() -> None:
+    class Client(_Client):
+        def discover_with_webservice_token(
+            self, token: str, *, term: str, course_codes: list[str]
+        ) -> list[dict[str, object]]:
+            assert token == "W" * 32
+            assert term == "2026-2"
+            return self.discover("private-token", term=term, course_codes=course_codes)
+
+    catalog = _Catalog()
+    result = MoodleContentDiscoveryService(
+        _Sessions(None), Client(), _Courses(), catalog, tokens=_Tokens(_tokens())
+    ).discover("user", now=123)
+    assert result["found"] == 1
+    assert catalog.courses == result["courses"]
+
+
+def test_discovery_deletes_rejected_mobile_token_and_falls_back_to_ufmg_session() -> None:
+    class Client(_Client):
+        def discover_with_webservice_token(
+            self, token: str, *, term: str, course_codes: list[str]
+        ) -> list[dict[str, object]]:
+            raise MoodleAuthorizationRequired("Moodle authorization required")
+
+    tokens = _Tokens(_tokens())
+    result = MoodleContentDiscoveryService(
+        _Sessions(), Client(), _Courses(), _Catalog(), tokens=tokens
+    ).discover("user", now=123)
+    assert result["found"] == 1
+    assert tokens.deleted is True
+
+
+@pytest.mark.parametrize("failure", [InvalidMoodleResponse(), MoodleUnavailable()])
+def test_discovery_falls_back_when_mobile_endpoint_is_unavailable(failure: Exception) -> None:
+    class Client(_Client):
+        def discover_with_webservice_token(
+            self, token: str, *, term: str, course_codes: list[str]
+        ) -> list[dict[str, object]]:
+            raise failure
+
+    result = MoodleContentDiscoveryService(
+        _Sessions(), Client(), _Courses(), _Catalog(), tokens=_Tokens(_tokens())
+    ).discover("user", now=123)
+    assert result["found"] == 1
+
+
+@pytest.mark.parametrize(
+    "token_error", [MoodleAuthorizationRequired(), MoodleTokenStoreUnavailable()]
+)
+def test_discovery_falls_back_when_token_store_cannot_load(token_error: Exception) -> None:
+    result = MoodleContentDiscoveryService(
+        _Sessions(), _Client(), _Courses(), _Catalog(), tokens=_Tokens(None, token_error)
+    ).discover("user", now=123)
+    assert result["found"] == 1
+
+
+def test_discovery_falls_back_when_saved_token_is_for_another_term() -> None:
+    result = MoodleContentDiscoveryService(
+        _Sessions(),
+        _Client(),
+        _Courses(),
+        _Catalog(),
+        tokens=_Tokens(replace(_tokens(), term="2026-1")),
+    ).discover("user", now=123)
+    assert result["found"] == 1
+
+
+def test_discovery_falls_back_when_client_lacks_webservice_endpoint() -> None:
+    result = MoodleContentDiscoveryService(
+        _Sessions(), _Client(), _Courses(), _Catalog(), tokens=_Tokens(_tokens())
+    ).discover("user", now=123)
+    assert result["found"] == 1
+
+
+def test_discovery_reuses_loaded_session_across_terms() -> None:
+    class Courses:
+        def list_courses(self) -> list[dict[str, str]]:
+            return [
+                {"id": "a", "code": "DCC203", "term": "2026-2"},
+                {"id": "b", "code": "MAT001", "term": "2027-1"},
+            ]
+
+    class Sessions(_Sessions):
+        def __init__(self) -> None:
+            super().__init__()
+            self.loads = 0
+
+        def load(self, user_id: str, *, now: int) -> _Session:
+            self.loads += 1
+            return super().load(user_id, now=now)
+
+    class Client(_Client):
+        def discover(self, token: str, *, term: str, course_codes: list[str]):
+            code = course_codes[0]
+            return [
+                {
+                    "course_code": code,
+                    "moodle_course_id": "3701" if code == "DCC203" else "4953",
+                    "status": "empty",
+                    "candidates": [],
+                }
+            ]
+
+    sessions = Sessions()
+    result = MoodleContentDiscoveryService(sessions, Client(), Courses(), _Catalog()).discover(
+        "user", now=123
+    )
+    assert result["course_total"] == 2
+    assert sessions.loads == 1
+
+
 def test_discovery_keeps_shared_activity_index_out_of_material_catalog() -> None:
     class Client(_Client):
         def discover_with_activities(
@@ -154,9 +300,9 @@ def test_discovery_keeps_shared_activity_index_out_of_material_catalog() -> None
             return values
 
     catalog = _Catalog()
-    result = MoodleContentDiscoveryService(
-        _Sessions(), Client(), _Courses(), catalog
-    ).discover("user", now=123)
+    result = MoodleContentDiscoveryService(_Sessions(), Client(), _Courses(), catalog).discover(
+        "user", now=123
+    )
 
     first = result["courses"][0]
     assert isinstance(first, dict)
@@ -175,9 +321,9 @@ def test_discovery_rejects_invalid_shared_activity_index() -> None:
             return values
 
     with pytest.raises(ValueError, match="invalid discovered activity candidates"):
-        MoodleContentDiscoveryService(
-            _Sessions(), Client(), _Courses(), _Catalog()
-        ).discover("user", now=123)
+        MoodleContentDiscoveryService(_Sessions(), Client(), _Courses(), _Catalog()).discover(
+            "user", now=123
+        )
 
 
 def test_discovery_requires_session_and_removes_rejected_session() -> None:

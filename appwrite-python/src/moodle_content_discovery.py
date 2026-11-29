@@ -3,9 +3,15 @@
 import re
 from collections import defaultdict
 from functools import partial
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from academic_sync_lineage import MOODLE_MATERIAL_CATALOG
+from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
+from moodle_token_store import (
+    MoodleAuthorizationRequired,
+    MoodleTokens,
+    MoodleTokenStoreUnavailable,
+)
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
 
@@ -25,6 +31,16 @@ class _Client(Protocol):
         self, token: str, *, term: str, course_codes: list[str]
     ) -> list[dict[str, object]]: ...
 
+    def discover_with_webservice_token(
+        self, token: str, *, term: str, course_codes: list[str]
+    ) -> list[dict[str, object]]: ...
+
+
+class _Tokens(Protocol):
+    def load(self, user_id: str, *, now: int) -> MoodleTokens | None: ...
+
+    def delete(self, user_id: str) -> None: ...
+
 
 class _Courses(Protocol):
     def list_courses(self) -> list[dict[str, Any]]: ...
@@ -42,18 +58,17 @@ class MoodleContentDiscoveryService:
         courses: _Courses,
         catalog: _Catalog,
         *,
+        tokens: _Tokens | None = None,
         telemetry: Telemetry | None = None,
     ) -> None:
         self._sessions = sessions
         self._client = client
         self._courses = courses
         self._catalog = catalog
+        self._tokens = tokens
         self._telemetry = telemetry
 
     def discover(self, user_id: str, *, now: int) -> dict[str, object]:
-        session = self._sessions.load(user_id, now=now)
-        if session is None:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
         local_courses = self._courses.list_courses()
         by_term: dict[str, list[dict[str, Any]]] = defaultdict(list)
         by_code: dict[str, dict[str, Any]] = {}
@@ -76,58 +91,129 @@ class MoodleContentDiscoveryService:
         if not by_term or len(by_term) > 2:
             raise ValueError("invalid local course terms")
 
+        mobile_tokens: MoodleTokens | None = None
+        if self._tokens is not None:
+            try:
+                mobile_tokens = self._tokens.load(user_id, now=now)
+            except MoodleAuthorizationRequired:
+                mobile_tokens = None
+            except MoodleTokenStoreUnavailable:
+                _emit(
+                    self._telemetry,
+                    "moodle_mobile_discovery_unavailable",
+                    {"stage": "token_load", "reason": "token_store_unavailable"},
+                )
+
+        session: UFMGSession | None = None
+        session_checked = False
+
+        def load_session() -> UFMGSession:
+            nonlocal session, session_checked
+            if not session_checked:
+                session = self._sessions.load(user_id, now=now)
+                session_checked = True
+            if session is None:
+                raise UFMGReauthenticationRequired("UFMG reauthentication required")
+            return session
+
         discovered: list[dict[str, object]] = []
-        try:
-            for term in sorted(by_term):
-                codes = sorted(str(course["code"]) for course in by_term[term])
+        for term in sorted(by_term):
+            codes = sorted(str(course["code"]) for course in by_term[term])
+            discovered_for_term: list[dict[str, object]] | None = None
+            if mobile_tokens is not None and mobile_tokens.term == term:
+                token_discover = getattr(self._client, "discover_with_webservice_token", None)
+                if callable(token_discover):
+                    try:
+                        discovered_for_term = timed_stage(
+                            "moodle_mobile_content_discovery_term",
+                            partial(
+                                token_discover,
+                                mobile_tokens.webservice_token,
+                                term=term,
+                                course_codes=codes,
+                            ),
+                            telemetry=self._telemetry,
+                            fields={
+                                "term": term,
+                                "course_count": len(codes),
+                                "auth_mode": "saved_moodle_webservice_token",
+                                "consumer": "material_catalog_and_teaching_plan_selection",
+                            },
+                        )
+                    except MoodleAuthorizationRequired:
+                        cast(_Tokens, self._tokens).delete(user_id)
+                        mobile_tokens = None
+                        _emit(
+                            self._telemetry,
+                            "moodle_mobile_discovery_unavailable",
+                            {"term": term, "stage": "course_discovery", "reason": "token_rejected"},
+                        )
+                    except (InvalidMoodleResponse, MoodleUnavailable) as error:
+                        _emit(
+                            self._telemetry,
+                            "moodle_mobile_discovery_unavailable",
+                            {
+                                "term": term,
+                                "stage": "course_discovery",
+                                "reason": error.reason
+                                if isinstance(error, InvalidMoodleResponse)
+                                else "moodle_unavailable",
+                            },
+                        )
+                    else:
+                        _emit(
+                            self._telemetry,
+                            "moodle_mobile_discovery_succeeded",
+                            {"term": term, "course_count": len(codes)},
+                        )
+
+            if discovered_for_term is None:
                 discover_with_activities = getattr(self._client, "discover_with_activities", None)
                 discover = (
                     discover_with_activities
                     if callable(discover_with_activities)
                     else self._client.discover
                 )
-                discovered_for_term = timed_stage(
-                    "moodle_content_discovery_term",
-                    partial(discover, session.token, term=term, course_codes=codes),
-                    telemetry=self._telemetry,
-                    fields={
-                        "term": term,
-                        "course_count": len(codes),
-                        "consumer": "material_catalog_and_teaching_plan_selection",
-                    },
-                )
-                for result in discovered_for_term:
-                    code = result.get("course_code")
-                    matched_course = by_code.get(code) if isinstance(code, str) else None
-                    if matched_course is None:
-                        raise ValueError("unknown discovered course")
-                    discovered_entry: dict[str, object] = {
-                        "course_id": matched_course["id"],
-                        "course_code": code,
-                        "term": matched_course["term"],
-                        "moodle_course_id": result["moodle_course_id"],
-                        "status": result["status"],
-                        "candidates": result["candidates"],
-                    }
-                    # The structured course-state response contains both the
-                    # material and activity indexes.  Keep the activity view
-                    # in the in-memory discovery result so the later snapshot
-                    # stage can reuse it without another per-course discovery
-                    # call.  It is deliberately not persisted in the material
-                    # catalogue: activity snapshots have their own contract.
-                    activity_candidates = result.get("activity_candidates")
-                    if activity_candidates is not None:
-                        if (
-                            not isinstance(activity_candidates, list)
-                            or len(activity_candidates) > 500
-                            or any(not isinstance(item, dict) for item in activity_candidates)
-                        ):
-                            raise ValueError("invalid discovered activity candidates")
-                        discovered_entry["activity_candidates"] = activity_candidates
-                    discovered.append(discovered_entry)
-        except UFMGReauthenticationRequired:
-            self._sessions.delete(user_id)
-            raise
+                try:
+                    active_session = load_session()
+                    discovered_for_term = timed_stage(
+                        "moodle_content_discovery_term",
+                        partial(discover, active_session.token, term=term, course_codes=codes),
+                        telemetry=self._telemetry,
+                        fields={
+                            "term": term,
+                            "course_count": len(codes),
+                            "auth_mode": "ufmg_sso_session",
+                            "consumer": "material_catalog_and_teaching_plan_selection",
+                        },
+                    )
+                except UFMGReauthenticationRequired:
+                    self._sessions.delete(user_id)
+                    raise
+
+            for result in discovered_for_term:
+                code = result.get("course_code")
+                matched_course = by_code.get(code) if isinstance(code, str) else None
+                if matched_course is None:
+                    raise ValueError("unknown discovered course")
+                discovered_entry: dict[str, object] = {
+                    "course_id": matched_course["id"],
+                    "course_code": code,
+                    "term": matched_course["term"],
+                    "moodle_course_id": result["moodle_course_id"],
+                    "status": result["status"],
+                    "candidates": result["candidates"],
+                }
+                activity_candidates = result.get("activity_candidates")
+                if activity_candidates is not None:
+                    if (
+                        not isinstance(activity_candidates, list)
+                        or len(activity_candidates) > 500
+                        or any(not isinstance(item, dict) for item in activity_candidates)
+                    ):
+                        raise ValueError("invalid discovered activity candidates")
+                    discovered_entry["activity_candidates"] = activity_candidates
+                discovered.append(discovered_entry)
 
         courses = sorted(discovered, key=lambda item: str(item["course_code"]))
         counts = {status: 0 for status in ("found", "empty", "unmatched", "ambiguous")}

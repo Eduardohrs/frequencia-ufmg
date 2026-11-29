@@ -36,10 +36,12 @@ from moodle_structured_dates import (
     _parse_assignment_submissions_bulk,
     _parse_calendar,
     _parse_course_activity_contents,
+    _parse_course_contents_candidates,
     _parse_course_list,
     _parse_course_states,
     _parse_diario_url_targets,
     _parse_module_files,
+    _parse_webservice_course_index,
     _require_ajax,
     _require_diario_document,
     _require_diario_pdf,
@@ -49,6 +51,7 @@ from moodle_structured_dates import (
     _SAMLFormParser,
     _validate_course_codes,
 )
+from moodle_token_store import MoodleAuthorizationRequired
 from ufmg_session_store import UFMGReauthenticationRequired
 
 
@@ -224,6 +227,392 @@ def test_mobile_read_function_probe_reports_only_counts_and_safe_errors() -> Non
         "core_calendar_get_calendar_action_events_by_timesort",
         "core_calendar_get_calendar_monthly_view",
     ]
+
+
+def test_mobile_discovery_matches_saml_candidate_shape() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    course_index = {
+        "courses": [
+            {"id": 3701, "shortname": "DCC203", "fullname": "DCC203 POO"},
+            {"id": 3702, "shortname": "DCC203 METATURMA", "fullname": "DCC203 METATURMA"},
+        ],
+        "nextoffset": 0,
+    }
+    sections = [
+        {
+            "id": 1,
+            "modules": [
+                {
+                    "id": 101,
+                    "modname": "page",
+                    "name": "Plano de ensino",
+                    "url": "https://virtual.ufmg.br/20262/mod/page/view.php?id=101",
+                    "uservisible": True,
+                },
+                {
+                    "id": 102,
+                    "modname": "assign",
+                    "name": "Trabalho 1",
+                    "url": "https://virtual.ufmg.br/20262/mod/assign/view.php?id=102",
+                    "uservisible": True,
+                },
+                {"id": 103, "modname": "forum", "name": "Fórum oculto", "uservisible": False},
+            ],
+        }
+    ]
+    opener = _Opener(
+        [
+            _Response(json.dumps(course_index).encode(), endpoint, content_type="application/json"),
+            _Response(json.dumps(sections).encode(), endpoint, content_type="application/json"),
+            _Response(json.dumps(sections).encode(), endpoint, content_type="application/json"),
+        ]
+    )
+
+    result = MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+        "T" * 32, term="2026-2", course_codes=["DCC203"]
+    )
+
+    assert result[0]["status"] == "found"
+    assert result[0]["moodle_course_id"] == "3701"
+    assert [item["source_id"] for item in result[0]["candidates"]] == ["101", "101"]
+    assert [item["origin"] for item in result[0]["candidates"]] == ["canonical", "metaturma"]
+    assert [item["source_id"] for item in result[0]["activity_candidates"]] == ["102", "102"]
+    assert [item["origin"] for item in result[0]["activity_candidates"]] == [
+        "canonical",
+        "metaturma",
+    ]
+    assert len(opener.requests) == 3
+    assert [parse_qs(request.data.decode())["wsfunction"][0] for request, _ in opener.requests] == [
+        "core_course_get_enrolled_courses_by_timeline_classification",
+        "core_course_get_contents",
+        "core_course_get_contents",
+    ]
+
+
+def test_mobile_discovery_rejects_upstream_revoked_token() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    opener = _Opener(
+        [
+            _Response(
+                b'{"exception":"moodle_exception","errorcode":"invalidtoken"}',
+                endpoint,
+                content_type="application/json",
+            )
+        ]
+    )
+    with pytest.raises(MoodleAuthorizationRequired):
+        MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+            "T" * 32, term="2026-2", course_codes=["DCC203"]
+        )
+
+
+def test_mobile_calendar_parses_the_same_course_event_contract() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    month_view = {
+        "weeks": [
+            {
+                "days": [
+                    {"events": [_raw_event(910, "Trabalho 1", 1792710000)]},
+                    {
+                        "events": [
+                            _raw_event(911, "Evento geral", 1792796400, module="")
+                            | {"course": None}
+                        ]
+                    },
+                ]
+            }
+        ]
+    }
+    opener = _Opener(
+        [
+            _Response(json.dumps(month_view).encode(), endpoint, content_type="application/json"),
+        ]
+    )
+
+    events = MoodleStructuredDatesClient(opener=opener).fetch_with_webservice_token(
+        "T" * 32, term="2026-2", months=[(2026, 10)]
+    )
+
+    assert len(events) == 1
+    assert events[0]["source_id"] == "910"
+    assert events[0]["kind"] == "assignment"
+    assert parse_qs(opener.requests[0][0].data.decode())["wsfunction"] == [
+        "core_calendar_get_calendar_monthly_view"
+    ]
+
+
+def test_mobile_discovery_candidate_parser_rejects_conflicts_and_bad_course_index() -> None:
+    with pytest.raises(InvalidMoodleResponse, match="invalid Moodle response"):
+        _parse_webservice_course_index({"courses": [], "nextoffset": "0"})
+    with pytest.raises(InvalidMoodleResponse, match="invalid Moodle response"):
+        _parse_course_contents_candidates(
+            [
+                {
+                    "modules": [
+                        {"id": 101, "modname": "page", "name": "A", "uservisible": True},
+                        {"id": 101, "modname": "page", "name": "B", "uservisible": True},
+                    ]
+                }
+            ],
+            root="/20262",
+        )
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (None, "mobile_course_index_shape"),
+        ({"courses": [None], "nextoffset": 0}, "mobile_course_index_item"),
+        ({"courses": [], "nextoffset": 100}, "mobile_course_index_truncated"),
+        (
+            {"courses": [{"id": 0, "shortname": "X", "fullname": "X"}], "nextoffset": 0},
+            "mobile_course_index_course",
+        ),
+        (
+            {
+                "courses": [
+                    {"id": 1, "shortname": "X", "fullname": "X"},
+                    {"id": 1, "shortname": "Y", "fullname": "Y"},
+                ],
+                "nextoffset": 0,
+            },
+            "mobile_course_index_conflict",
+        ),
+    ],
+)
+def test_mobile_course_index_rejects_invalid_shapes(value: object, reason: str) -> None:
+    with pytest.raises(InvalidMoodleResponse) as error:
+        _parse_webservice_course_index(value)
+    assert error.value.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("sections", "reason"),
+    [
+        (None, "mobile_course_contents_sections"),
+        ([None], "mobile_course_contents_section"),
+        ([{"modules": None}], "mobile_course_contents_modules"),
+        (
+            [
+                {
+                    "modules": [
+                        {"id": index + 1, "modname": "page", "name": "a", "uservisible": True}
+                        for index in range(300)
+                    ]
+                }
+            ]
+            * 2,
+            "mobile_course_contents_module_limit",
+        ),
+        (
+            [{"modules": [{"id": 1, "modname": "page", "name": "", "uservisible": True}]}],
+            "mobile_course_contents_candidate",
+        ),
+        (
+            [
+                {
+                    "modules": [
+                        {"id": 1, "modname": "assign", "name": "A", "uservisible": True},
+                        {"id": 1, "modname": "assign", "name": "B", "uservisible": True},
+                    ]
+                }
+            ],
+            "mobile_course_contents_conflict",
+        ),
+    ],
+)
+def test_mobile_course_contents_rejects_invalid_shapes_and_conflicts(
+    sections: object, reason: str
+) -> None:
+    with pytest.raises(InvalidMoodleResponse) as error:
+        _parse_course_contents_candidates(sections, root="/20262")
+    assert error.value.reason == reason
+
+
+def test_mobile_course_contents_skips_unrecognized_or_hidden_modules() -> None:
+    assert _parse_course_contents_candidates(
+        [
+            {
+                "modules": [
+                    None,
+                    {"id": 1, "modname": 7, "name": "not a module", "uservisible": True},
+                    {"id": 2, "modname": "forum", "name": "unsupported", "uservisible": True},
+                    {"id": 3, "modname": "page", "name": "hidden", "uservisible": False},
+                ]
+            }
+        ],
+        root="/20262",
+    ) == {"materials": [], "activities": []}
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (
+            _Response(
+                b"not-json",
+                "https://virtual.ufmg.br/20262/webservice/rest/server.php",
+                content_type="application/json",
+            ),
+            "moodle_webservice_json",
+        ),
+        (
+            _Response(
+                b'{"exception":"moodle_exception","errorcode":"invalidtoken"}',
+                "https://virtual.ufmg.br/20262/webservice/rest/server.php",
+                content_type="application/json",
+            ),
+            "authorization",
+        ),
+        (
+            _Response(
+                b'{"exception":"moodle_exception"}',
+                "https://virtual.ufmg.br/20262/webservice/rest/server.php",
+                content_type="application/json",
+            ),
+            "moodle_webservice_error",
+        ),
+    ],
+)
+def test_webservice_json_classifies_invalid_json_and_moodle_errors(
+    response: _Response, reason: str
+) -> None:
+    client = MoodleStructuredDatesClient(opener=_Opener([response]))
+    if reason == "authorization":
+        with pytest.raises(MoodleAuthorizationRequired):
+            client._webservice_json("T" * 32, term="2026-2", function="test", args={})
+    else:
+        with pytest.raises(InvalidMoodleResponse) as error:
+            client._webservice_json("T" * 32, term="2026-2", function="test", args={})
+        assert error.value.reason == reason
+
+
+def test_mobile_calendar_rejects_invalid_shape_and_conflicting_duplicate_events() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    invalid = MoodleStructuredDatesClient(
+        opener=_Opener([_Response(b"[]", endpoint, content_type="application/json")])
+    )
+    with pytest.raises(InvalidMoodleResponse, match="invalid Moodle response"):
+        invalid.fetch_with_webservice_token("T" * 32, term="2026-2", months=[(2026, 10)])
+
+    first = _raw_event(910, "A", 1792710000)
+    second = _raw_event(910, "B", 1792710000)
+    conflict = MoodleStructuredDatesClient(
+        opener=_Opener(
+            [
+                _Response(
+                    json.dumps({"weeks": [{"days": [{"events": [first]}]}]}).encode(),
+                    endpoint,
+                    content_type="application/json",
+                ),
+                _Response(
+                    json.dumps({"weeks": [{"days": [{"events": [second]}]}]}).encode(),
+                    endpoint,
+                    content_type="application/json",
+                ),
+            ]
+        )
+    )
+    with pytest.raises(InvalidMoodleResponse) as error:
+        conflict.fetch_with_webservice_token(
+            "T" * 32, term="2026-2", months=[(2026, 10), (2026, 11)]
+        )
+    assert error.value.reason == "calendar_event_conflict"
+
+
+@pytest.mark.parametrize(
+    ("course_index", "expected"),
+    [
+        ([{"id": 1, "shortname": "MAT001", "fullname": "Math"}], "unmatched"),
+        (
+            [
+                {"id": 1, "shortname": "DCC203 A", "fullname": "DCC203 A"},
+                {"id": 2, "shortname": "DCC203 B", "fullname": "DCC203 B"},
+            ],
+            "ambiguous",
+        ),
+    ],
+)
+def test_mobile_discovery_reports_unmatched_and_ambiguous_courses(
+    course_index: list[dict[str, object]], expected: str
+) -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    opener = _Opener(
+        [
+            _Response(
+                json.dumps({"courses": course_index, "nextoffset": 0}).encode(),
+                endpoint,
+                content_type="application/json",
+            )
+        ]
+    )
+    result = MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+        "T" * 32, term="2026-2", course_codes=["DCC203"]
+    )
+    assert result[0]["status"] == expected
+    assert len(opener.requests) == 1
+
+
+def test_mobile_discovery_rejects_non_list_course_contents() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    opener = _Opener(
+        [
+            _Response(
+                b'{"courses":[{"id":3701,"shortname":"DCC203","fullname":"POO"}],"nextoffset":0}',
+                endpoint,
+                content_type="application/json",
+            ),
+            _Response(b"{}", endpoint, content_type="application/json"),
+        ]
+    )
+    with pytest.raises(InvalidMoodleResponse) as error:
+        MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+            "T" * 32, term="2026-2", course_codes=["DCC203"]
+        )
+    assert error.value.reason == "course_contents_shape"
+
+
+def test_mobile_discovery_rejects_candidate_catalog_over_limit() -> None:
+    endpoint = "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+    index = {
+        "courses": [
+            {"id": 3701, "shortname": "DCC203", "fullname": "POO"},
+            {"id": 4953, "shortname": "MAT001", "fullname": "Math"},
+        ],
+        "nextoffset": 0,
+    }
+
+    def contents(start: int) -> list[dict[str, object]]:
+        return [
+            {
+                "modules": [
+                    {
+                        "id": start + offset,
+                        "modname": "page",
+                        "name": f"Material {offset}",
+                        "uservisible": True,
+                    }
+                    for offset in range(300)
+                ]
+            }
+        ]
+
+    opener = _Opener(
+        [
+            _Response(json.dumps(index).encode(), endpoint, content_type="application/json"),
+            _Response(json.dumps(contents(1)).encode(), endpoint, content_type="application/json"),
+            _Response(
+                json.dumps(contents(1001)).encode(), endpoint, content_type="application/json"
+            ),
+        ]
+    )
+    with pytest.raises(InvalidMoodleResponse) as error:
+        MoodleStructuredDatesClient(opener=opener).discover_with_webservice_token(
+            "T" * 32,
+            term="2026-2",
+            course_codes=["DCC203", "MAT001"],
+        )
+    assert error.value.reason == "candidate_limit"
 
 
 @pytest.mark.parametrize(
