@@ -42,7 +42,8 @@ void main() {
       );
       final counts =
           jsonDecode(success['details']! as String) as Map<String, dynamic>;
-      expect(counts['deleted_document_count'], 7);
+      expect(counts['deleted_document_count'], 8);
+      expect(counts['gradeSnapshots_count'], 1);
       expect(counts['materialCatalog_count'], 1);
       expect(counts['teachingPlans_count'], 1);
       expect(counts['stage'], 'commit');
@@ -96,6 +97,7 @@ void main() {
       'users/user-1/courses/poo/materialCatalog',
       'users/user-1/courses/poo/teachingPlans',
       'users/user-1/courses/poo/activitySnapshots',
+      'users/user-1/courses/poo/gradeSnapshots',
     ]);
     expect(store.savedPaths, ['users/user-1/courses/poo']);
     expect(store.savedData.single, course.toFirestore());
@@ -106,6 +108,7 @@ void main() {
       'users/user-1/courses/poo/materialCatalog/child-1',
       'users/user-1/courses/poo/teachingPlans/child-1',
       'users/user-1/courses/poo/activitySnapshots/child-1',
+      'users/user-1/courses/poo/gradeSnapshots/child-1',
       'users/user-1/courses/poo',
     ]);
     expect(logger.events, [

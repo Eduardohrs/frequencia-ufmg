@@ -8,6 +8,7 @@ import 'auth_gateway.dart';
 import 'auth_user.dart';
 import '../backend/python_backend_transport.dart';
 import '../data/academic_repositories.dart';
+import '../data/course_grade_snapshot.dart';
 import '../data/identity_verification_cache.dart';
 import '../data/python_overview_repository.dart';
 import '../data/ufmg_sync_schedule.dart';
@@ -32,6 +33,7 @@ class AuthGate extends StatefulWidget {
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.overviewRepository,
+    this.gradeRepositoryFactory,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -57,6 +59,7 @@ class AuthGate extends StatefulWidget {
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final AcademicOverviewRepository? overviewRepository;
+  final CourseGradeRepository Function(String userId)? gradeRepositoryFactory;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -172,6 +175,7 @@ class _AuthGateState extends State<AuthGate> {
             ufmgSyncSchedule: widget.ufmgSyncSchedule,
             academicSyncSchedule: widget.academicSyncSchedule,
             overviewRepository: widget.overviewRepository,
+            gradeRepository: widget.gradeRepositoryFactory?.call(user.id),
             scheduleReadsEnabled: widget.scheduleReadsEnabled,
             scheduleWritesEnabled: widget.scheduleWritesEnabled,
             sessionWritesEnabled: widget.sessionWritesEnabled,

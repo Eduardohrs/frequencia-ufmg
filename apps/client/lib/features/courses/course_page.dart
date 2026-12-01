@@ -26,6 +26,7 @@ import '../../data/academic_repositories.dart';
 import '../../data/academic_period.dart';
 import '../../data/calendar_status.dart';
 import '../../data/course_draft_store.dart';
+import '../../data/course_grade_snapshot.dart';
 import '../../data/python_overview_repository.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../design/adaptive_app_shell.dart';
@@ -75,6 +76,7 @@ class CoursePage extends StatefulWidget {
     this.academicSyncSchedule,
     this.draftStore,
     this.overviewRepository,
+    this.gradeRepository,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -107,6 +109,7 @@ class CoursePage extends StatefulWidget {
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final CourseDraftStore? draftStore;
   final AcademicOverviewRepository? overviewRepository;
+  final CourseGradeRepository? gradeRepository;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -1169,6 +1172,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             academicSync: _academicSync,
             ufmgSyncSchedule: widget.ufmgSyncSchedule,
             userId: widget.user.id,
+            gradeRepository: widget.gradeRepository,
           ),
         ),
       );
