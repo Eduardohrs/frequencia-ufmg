@@ -3,6 +3,7 @@ import 'schedule_pendency_review_dialog.dart';
 import '../../design/course_visuals.dart';
 import '../../data/material_scope_cache.dart';
 import '../../observability/operation_diagnostics.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -2629,7 +2630,11 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           CheckboxListTile(
             key: const Key('ufmg-force-refresh'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Consultar novamente todas as fontes'),
+            title: const Text('Atualizar também matrícula e planos'),
+            subtitle: const Text(
+              'Consulta SIGA e Diário agora. Sem isso, eles são atualizados '
+              'quando o semestre muda ou a cada 7 dias.',
+            ),
             value: _forceSync,
             onChanged: widget.academicSync!.isRunning
                 ? null

@@ -805,3 +805,38 @@ describe("credential lifetime evidence", () => {
     await assertFails(setDoc(doc(db, eventPath("alice", "bad id!")), lifetimeEvent()));
   });
 });
+
+describe("SIGA refresh state", () => {
+  const path = (userId, id = "current") => `users/${userId}/sigaState/${id}`;
+  const state = (overrides = {}) => ({
+    schemaVersion: 1,
+    checkedAt: Timestamp.fromDate(new Date(Date.now() - 60 * 1000)),
+    nextAutomaticSyncAt: Timestamp.fromDate(new Date(Date.now() + 5 * 24 * 60 * 60 * 1000)),
+    ...overrides,
+  });
+
+  test("owner keeps one bounded SIGA state document", async () => {
+    const db = dbFor("alice");
+    await assertSucceeds(setDoc(doc(db, path("alice")), state()));
+    await assertSucceeds(getDoc(doc(db, path("alice"))));
+    await assertSucceeds(deleteDoc(doc(db, path("alice"))));
+    await assertFails(setDoc(doc(db, path("alice", "other")), state()));
+    await assertFails(getDoc(doc(dbFor("bob"), path("alice"))));
+    await assertFails(setDoc(doc(anonymousDb(), path("alice")), state()));
+  });
+
+  test("rejects malformed or inconsistent SIGA state", async () => {
+    const db = dbFor("alice");
+    const invalid = [
+      state({ schemaVersion: 2 }),
+      state({ checkedAt: "2026-12-01" }),
+      state({ checkedAt: Timestamp.fromDate(new Date(Date.now() + 60 * 60 * 1000)) }),
+      state({ nextAutomaticSyncAt: Timestamp.fromDate(new Date(Date.now() - 2 * 60 * 1000)) }),
+      { ...state(), token: "secret" },
+      withoutField(state(), "nextAutomaticSyncAt"),
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(doc(db, path("alice")), data));
+    }
+  });
+});

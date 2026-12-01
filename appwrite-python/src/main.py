@@ -136,6 +136,8 @@ from session_service import (  # noqa: E402
     InactiveAttendanceSession,
     InvalidSessionMutation,
 )
+from siga_refresh import OnDemandSigaSync, SigaRefreshState  # noqa: E402
+from siga_refresh import max_age_days as siga_max_age_days  # noqa: E402
 from teaching_plan_reconciliation import InvalidTeachingPlanReconciliation  # noqa: E402
 from teaching_plan_reconciliation_repository import (  # noqa: E402
     TeachingPlanReconciliationRepository,
@@ -2832,6 +2834,13 @@ def _unified_academic_sync_service(
         ),
         telemetry=telemetry,
     )
+    on_demand_siga = OnDemandSigaSync(
+        siga,
+        SigaRefreshState(firestore),
+        force=force,
+        max_age_days=siga_max_age_days(environ.get("SIGA_REFRESH_MAX_AGE_DAYS", "")),
+        telemetry=telemetry,
+    )
     moodle = MoodleSyncService(
         MoodleDateImportService(
             sessions,
@@ -2876,7 +2885,7 @@ def _unified_academic_sync_service(
         telemetry=telemetry,
     )
     return UnifiedAcademicSyncService(
-        siga,
+        on_demand_siga,
         moodle,
         AdaptiveTeachingPlanImporter(
             plans,
@@ -2887,6 +2896,7 @@ def _unified_academic_sync_service(
         TeachingPlanReconciliationRepository(firestore, courses=courses, telemetry=telemetry),
         telemetry=telemetry,
         plan_workers=6,
+        ufmg_session_optional=not force,
     )
 
 
