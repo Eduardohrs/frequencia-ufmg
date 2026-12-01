@@ -31,6 +31,7 @@ import '../../data/calendar_status.dart';
 import '../../data/course_draft_store.dart';
 import '../../data/course_grade_snapshot.dart';
 import '../../data/course_notice_snapshot.dart';
+import '../../data/moodle_inbox_snapshot.dart';
 import '../../data/python_overview_repository.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../data/study_plan.dart';
@@ -85,6 +86,7 @@ class CoursePage extends StatefulWidget {
     this.overviewRepository,
     this.gradeRepository,
     this.noticeRepository,
+    this.moodleInboxRepository,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -120,6 +122,7 @@ class CoursePage extends StatefulWidget {
   final AcademicOverviewRepository? overviewRepository;
   final CourseGradeRepository? gradeRepository;
   final CourseNoticeRepository? noticeRepository;
+  final MoodleInboxRepository? moodleInboxRepository;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -1659,6 +1662,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           onOpenMaterials: scheduleGateway == null
               ? null
               : _openMaterialsFromPending,
+          moodleInboxRepository: widget.moodleInboxRepository,
         ),
       ),
     );

@@ -54,6 +54,7 @@ class MoodleSyncService:
         snapshot_sync: _SnapshotSync | None = None,
         grade_sync: _BestEffortSync | None = None,
         notice_sync: _BestEffortSync | None = None,
+        inbox_sync: _BestEffortSync | None = None,
         telemetry: Telemetry | None = None,
         monotonic: Callable[[], float] | None = None,
         parallel_stages: bool = False,
@@ -61,6 +62,7 @@ class MoodleSyncService:
         self._snapshot_sync = snapshot_sync
         self._grade_sync = grade_sync
         self._notice_sync = notice_sync
+        self._inbox_sync = inbox_sync
         self._dates = dates
         self._content = content
         self._capabilities = capabilities
@@ -125,9 +127,20 @@ class MoodleSyncService:
                     now,
                     content,
                 )
+                # The direct-message inbox is per user, not per course, but it
+                # reuses the token checked by the probe above.
+                inbox_future = pool.submit(
+                    self._best_effort,
+                    "moodle_inbox_snapshot",
+                    self._inbox_sync,
+                    user_id,
+                    now,
+                    content,
+                )
                 snapshots = self._snapshot_result(snapshot_future)
                 grade_future.result()
                 notice_future.result()
+                inbox_future.result()
         else:
             dates = self._timed(
                 "moodle_date_import", lambda: self._dates.import_dates(user_id, now=now)
@@ -141,6 +154,7 @@ class MoodleSyncService:
             snapshots = self._snapshot_result(None, user_id=user_id, now=now, content=content)
             self._best_effort("moodle_grade_snapshot", self._grade_sync, user_id, now, content)
             self._best_effort("moodle_notice_snapshot", self._notice_sync, user_id, now, content)
+            self._best_effort("moodle_inbox_snapshot", self._inbox_sync, user_id, now, content)
         _emit(
             self._telemetry,
             "academic_sync_lineage",
@@ -227,6 +241,17 @@ class MoodleSyncService:
                             if self._notice_sync is not None
                             else []
                         ),
+                        *(
+                            [
+                                {
+                                    "name": "moodle_inbox_snapshot",
+                                    "depends_on": ["moodle_capability_probe"],
+                                    "parallel_group": "after_content_discovery",
+                                }
+                            ]
+                            if self._inbox_sync is not None
+                            else []
+                        ),
                     ],
                     "join": "moodle_sync_result",
                 },
@@ -268,8 +293,9 @@ class MoodleSyncService:
         try:
             self._timed(stage, lambda: stage_sync(user_id, now, content))
         except Exception:
-            # The stage failure is already reported with its reason; grades
-            # and notices never fail the sync and the previous snapshot stays.
+            # The stage failure is already reported with its reason; grades,
+            # notices and the inbox never fail the sync; the previous snapshot
+            # stays.
             return
 
     def _snapshot_result(

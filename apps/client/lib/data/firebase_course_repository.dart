@@ -10,6 +10,7 @@ import 'course_grade_snapshot.dart';
 import 'course_notice_snapshot.dart';
 import 'document_store.dart';
 import 'firebase_document_store.dart';
+import 'moodle_inbox_snapshot.dart';
 
 CourseRepository createFirebaseCourseRepository(
   String userId,
@@ -59,6 +60,17 @@ CourseNoticeRepository createFirebaseCourseNoticeRepository(
   String userId,
   AppLogger logger,
 ) => FirestoreCourseNoticeRepository(
+  userId: userId,
+  store: TimeoutDocumentStore(
+    FirebaseDocumentStore(FirebaseFirestore.instance),
+  ),
+  logger: logger,
+);
+
+MoodleInboxRepository createFirebaseMoodleInboxRepository(
+  String userId,
+  AppLogger logger,
+) => FirestoreMoodleInboxRepository(
   userId: userId,
   store: TimeoutDocumentStore(
     FirebaseDocumentStore(FirebaseFirestore.instance),

@@ -1047,3 +1047,85 @@ describe("Moodle notice snapshots", () => {
     await assertSucceeds(setDoc(own, snapshot({ capturedAt: later, announcementCount: 1 })));
   });
 });
+
+describe("Moodle inbox snapshot", () => {
+  const inboxPath = (userId, id = "current") => `users/${userId}/moodleInbox/${id}`;
+  const capturedAt = Timestamp.fromDate(new Date(Date.now() - 2 * 60 * 60 * 1000));
+  const later = Timestamp.fromDate(new Date(Date.now() - 60 * 1000));
+  const snapshot = (overrides = {}) => ({
+    schemaVersion: 1,
+    term: "2026-2",
+    conversationsJson: '{"conversations":[]}',
+    conversationsHash: "a".repeat(64),
+    conversationCount: 0,
+    unreadCount: 0,
+    capturedAt,
+    ...overrides,
+  });
+
+  test("is owner-only and a single current document", async () => {
+    const own = doc(dbFor("alice"), inboxPath("alice"));
+    await assertSucceeds(setDoc(own, snapshot()));
+    await assertSucceeds(getDoc(own));
+    await assertSucceeds(getDocs(collection(dbFor("alice"), "users/alice/moodleInbox")));
+    await assertFails(getDoc(doc(dbFor("bob"), inboxPath("alice"))));
+    await assertFails(getDocs(collection(dbFor("bob"), "users/alice/moodleInbox")));
+    await assertFails(getDoc(doc(anonymousDb(), inboxPath("alice"))));
+    await assertFails(setDoc(doc(dbFor("bob"), inboxPath("alice")), snapshot()));
+    await assertFails(setDoc(doc(anonymousDb(), inboxPath("alice")), snapshot()));
+    await assertFails(setDoc(doc(dbFor("alice"), inboxPath("alice", "previous")), snapshot()));
+    await assertFails(getDoc(doc(dbFor("alice"), inboxPath("alice", "previous"))));
+    await assertFails(deleteDoc(doc(dbFor("bob"), inboxPath("alice"))));
+    await assertSucceeds(deleteDoc(own));
+  });
+
+  test("accepts a bounded snapshot with its counts", async () => {
+    const own = doc(dbFor("alice"), inboxPath("alice"));
+    await assertSucceeds(
+      setDoc(
+        own,
+        snapshot({
+          conversationsJson: "x".repeat(200000),
+          conversationCount: 200,
+          unreadCount: 2000000,
+        }),
+      ),
+    );
+  });
+
+  test("rejects fields, values and sizes outside the contract", async () => {
+    const own = doc(dbFor("alice"), inboxPath("alice"));
+    const { unreadCount: _unread, ...withoutUnread } = snapshot();
+    const invalid = [
+      snapshot({ schemaVersion: 2 }),
+      snapshot({ term: "2026-3" }),
+      snapshot({ term: 20262 }),
+      snapshot({ conversationsJson: 1 }),
+      snapshot({ conversationsJson: "x" }),
+      snapshot({ conversationsJson: "x".repeat(200001) }),
+      snapshot({ conversationsHash: "nope" }),
+      snapshot({ conversationsHash: "A".repeat(64) }),
+      snapshot({ conversationCount: -1 }),
+      snapshot({ conversationCount: 201 }),
+      snapshot({ conversationCount: 1.5 }),
+      snapshot({ unreadCount: -1 }),
+      snapshot({ unreadCount: 2000001 }),
+      snapshot({ unreadCount: "3" }),
+      snapshot({ capturedAt: "2026-09-21" }),
+      snapshot({ capturedAt: Timestamp.fromDate(new Date(Date.now() + 60 * 60 * 1000)) }),
+      snapshot({ members: [] }),
+      withoutUnread,
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(own, data));
+    }
+  });
+
+  test("never lets an older capture overwrite a newer one", async () => {
+    const own = doc(dbFor("alice"), inboxPath("alice"));
+    await assertSucceeds(setDoc(own, snapshot({ capturedAt: later })));
+    await assertFails(setDoc(own, snapshot()));
+    await assertFails(updateDoc(own, { capturedAt }));
+    await assertSucceeds(setDoc(own, snapshot({ capturedAt: later, unreadCount: 1 })));
+  });
+});

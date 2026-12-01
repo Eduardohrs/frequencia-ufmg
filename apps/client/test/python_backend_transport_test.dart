@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:firebase_core/firebase_core.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -219,6 +220,51 @@ void main() {
         ),
       );
       expect(await transport.pendingAcademicSyncId(), isNull);
+    },
+  );
+
+  test(
+    'a finished job is restored only while recent; running jobs always',
+    () async {
+      final now = DateTime.utc(2026, 12, 1, 18);
+      final seconds = now.millisecondsSinceEpoch ~/ 1000;
+      Future<String?> pending(Map<String, Object?> state) =>
+          PythonBackendTransport(
+            endpoint: Uri.parse('https://backend.example'),
+            tokens: _Tokens(),
+            client: MockClient(
+              (_) async => http.Response(jsonEncode(state), 200),
+            ),
+            clock: () => now,
+          ).pendingAcademicSyncId();
+
+      for (final status in ['succeeded', 'failed']) {
+        expect(
+          await pending({
+            'operation_id': 'recent',
+            'status': status,
+            'updated_at': seconds - 14 * 60,
+          }),
+          'recent',
+        );
+        expect(
+          await pending({
+            'operation_id': 'old',
+            'status': status,
+            'updated_at': seconds - 16 * 60,
+          }),
+          isNull,
+        );
+      }
+      // A job still in flight is re-attached however old its last update.
+      expect(
+        await pending({
+          'operation_id': 'running',
+          'status': 'running',
+          'updated_at': seconds - 3600,
+        }),
+        'running',
+      );
     },
   );
 
