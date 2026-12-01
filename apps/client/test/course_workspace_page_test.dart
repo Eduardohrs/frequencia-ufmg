@@ -40,6 +40,21 @@ PythonMoodleDate date(String id, String title) => PythonMoodleDate(
 
 void main() {
   tz.initializeTimeZones();
+
+  test('Moodle ISO instants are shown in São Paulo time, one per line', () {
+    expect(
+      readableDatesText(
+        'Disponível a partir de: 2026-08-18T16:12:00+00:00 '
+        'Vencimento: 2026-09-28T02:59:00+00:00',
+      ),
+      'Disponível a partir de: 18/08/2026 13:12\nVencimento: 27/09/2026 23:59',
+    );
+    expect(
+      readableDatesText('Prazo final: 2026-12-01T12:00Z'),
+      'Prazo final: 01/12/2026 09:00',
+    );
+    expect(readableDatesText('Vencimento: amanhã'), 'Vencimento: amanhã');
+  });
   for (final width in [320.0, 390.0, 1200.0]) {
     testWidgets(
       'complete opening and deadline remain readable online and from cache at $width',
