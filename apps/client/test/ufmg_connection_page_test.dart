@@ -1086,6 +1086,49 @@ void main() {
     },
   );
 
+  testWidgets('without a UFMG session the Moodle part can still be synced', (
+    tester,
+  ) async {
+    final gateway = _UnifiedGateway(
+      status: const PythonUFMGSessionStatus(
+        connected: false,
+        reauthenticationRequired: true,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UFMGConnectionPage(gateway: gateway, logger: _Logger()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('ufmg-username')), findsOneWidget);
+    expect(find.text('Sincronizar Moodle'), findsOneWidget);
+    expect(find.byKey(const Key('ufmg-sync-all')), findsNothing);
+    await tester.ensureVisible(find.byKey(const Key('ufmg-sync-moodle-only')));
+    await tester.tap(find.byKey(const Key('ufmg-sync-moodle-only')));
+    await tester.pumpAndSettle();
+    expect(gateway.unifiedSyncCalls, 1);
+
+    // Without the unified sync gateway there is nothing to offer.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UFMGConnectionPage(
+          gateway: _Gateway(
+            status: const PythonUFMGSessionStatus(
+              connected: false,
+              reauthenticationRequired: false,
+            ),
+          ),
+          logger: _Logger(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sincronizar Moodle'), findsNothing);
+  });
+
   testWidgets('reports unified synchronization failures and expired sessions', (
     tester,
   ) async {
