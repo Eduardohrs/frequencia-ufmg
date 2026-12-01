@@ -1844,10 +1844,12 @@ final class PythonBackendTransport
     this.timeout = const Duration(seconds: 30),
     this.longRunningTimeout = const Duration(seconds: 90),
     Future<void> Function(Duration)? jobDelay,
+    DateTime Function()? clock,
   }) : _endpoint = endpoint,
        _tokens = tokens,
        _client = client,
-       _jobDelay = jobDelay ?? Future<void>.delayed;
+       _jobDelay = jobDelay ?? Future<void>.delayed,
+       _clock = clock ?? DateTime.now;
 
   BackendCourseSyncPolicyGateway get courseSyncPolicy =>
       _AcademicWorkspaceTransport(this);
@@ -1861,6 +1863,7 @@ final class PythonBackendTransport
   final Duration timeout;
   final Duration longRunningTimeout;
   final Future<void> Function(Duration) _jobDelay;
+  final DateTime Function() _clock;
   Future<String>? _regularAppCheckTokenInFlight;
 
   @override
@@ -3044,12 +3047,24 @@ final class PythonBackendTransport
     }
   }
 
+  /// A finished job older than this was already seen (or is no longer news):
+  /// re-attaching to it on every app open re-shows an old result and costs a
+  /// second request.
+  static const finishedSyncRestoreWindow = Duration(minutes: 15);
+
   Future<String?> pendingAcademicSyncId() async {
     final response = await _authenticatedRequest(path: '/v1/ufmg/sync/job');
     final value = Map<String, Object?>.from(jsonDecode(response.body) as Map);
-    return value['status'] != 'missing'
-        ? value['operation_id'] as String
-        : null;
+    final status = value['status'];
+    if (status == 'missing') return null;
+    final updatedAt = value['updated_at'];
+    if ((status == 'succeeded' || status == 'failed') && updatedAt is int) {
+      final finished = DateTime.fromMillisecondsSinceEpoch(updatedAt * 1000);
+      if (_clock().difference(finished) > finishedSyncRestoreWindow) {
+        return null;
+      }
+    }
+    return value['operation_id'] as String;
   }
 
   Future<http.Response> _waitForAcademicSync(

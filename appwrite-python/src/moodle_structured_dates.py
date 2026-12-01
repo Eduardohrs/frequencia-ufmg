@@ -1481,6 +1481,76 @@ class MoodleStructuredDatesClient:
         )
         return {outcome[0]: outcome[1] for outcome in outcomes}
 
+    def fetch_message_conversations(
+        self, *, webservice_token: str, term: str
+    ) -> list[dict[str, object]]:
+        """Read the student's Moodle direct-message conversations (read only).
+
+        One ``core_webservice_get_site_info`` request gives the user's own
+        Moodle id; ``core_message_get_conversations`` is then paged
+        (``INBOX_PAGE_SIZE`` at a time, at most ``MAX_INBOX_CONVERSATIONS``).
+        Only the latest message of each conversation is kept, as bounded
+        plain text.  Self conversations, profile images, member ids and
+        contact state are dropped.  Nothing is marked as read, sent, muted or
+        deleted.  A failed or malformed read raises so the caller keeps the
+        previous inbox; a rejected token still propagates for renewal.
+        """
+
+        started = perf_counter()
+        site_info, site_payload = self._webservice_json(
+            webservice_token, term=term, function="core_webservice_get_site_info", args={}
+        )
+        user_id = site_info.get("userid") if isinstance(site_info, dict) else None
+        if not _moodle_int(user_id):
+            raise InvalidMoodleResponse("site_info_userid")
+        root = f"{MOODLE_ORIGIN}{_moodle_root(term)}"
+        found: dict[int, dict[str, object]] = {}
+        size = len(site_payload)
+        requests = 1
+        truncated = False
+        for page in range(-(-MAX_INBOX_CONVERSATIONS // INBOX_PAGE_SIZE)):
+            requests += 1
+            value, payload = self._webservice_json(
+                webservice_token,
+                term=term,
+                function="core_message_get_conversations",
+                args={
+                    "userid": user_id,
+                    "limitfrom": page * INBOX_PAGE_SIZE,
+                    "limitnum": INBOX_PAGE_SIZE,
+                },
+            )
+            size += len(payload)
+            raw, conversations = _parse_message_conversations(
+                value, user_id=cast(int, user_id), root=root
+            )
+            for conversation in conversations:
+                found.setdefault(cast(int, conversation["conversation_id"]), conversation)
+            if raw < INBOX_PAGE_SIZE:
+                break
+        else:
+            # Every page was full: older conversations stay in Moodle only.
+            truncated = True
+        ordered = sorted(found.values(), key=conversation_order)
+        truncated = truncated or len(ordered) > MAX_INBOX_CONVERSATIONS
+        kept = ordered[:MAX_INBOX_CONVERSATIONS]
+        _emit(
+            self._telemetry,
+            "moodle_message_conversations_read",
+            {
+                "term": term,
+                "request_count": requests,
+                "conversation_count": len(kept),
+                "group_conversation_count": sum(item["type"] == "group" for item in kept),
+                "unread_total": sum(cast(int, item["unread_count"]) for item in kept),
+                "truncated": truncated,
+                "response_bytes": size,
+                "duration_ms": round((perf_counter() - started) * 1000),
+                "consumer": "moodle_inbox_snapshot",
+            },
+        )
+        return kept
+
     def fetch_course_activity_module_bulk(
         self,
         *,
@@ -3933,6 +4003,124 @@ def announcement_order(announcement: Mapping[str, object]) -> tuple[bool, int, i
         -cast(int, announcement["modified"]),
         -cast(int, announcement["discussion_id"]),
     )
+
+
+MAX_INBOX_CONVERSATIONS = 200
+INBOX_PAGE_SIZE = 51
+MAX_INBOX_NAME = 255
+MAX_INBOX_MESSAGE_TEXT = 500
+MAX_INBOX_UNREAD = 10_000
+_CONVERSATION_TYPES: Final = {1: "individual", 2: "group", 3: "self"}
+
+
+def _parse_message_conversations(
+    value: object, *, user_id: int, root: str
+) -> tuple[int, list[dict[str, object]]]:
+    """Validate one ``core_message_get_conversations`` page.
+
+    Returns the number of conversations Moodle sent (for paging) and the kept
+    ones.  Self conversations are skipped; profile images, member ids and
+    contact state are never kept.
+    """
+
+    if not isinstance(value, dict) or set(value) - {"conversations", "warnings"}:
+        raise InvalidMoodleResponse("conversations_shape")
+    conversations = value.get("conversations")
+    if not isinstance(conversations, list) or not isinstance(value.get("warnings", []), list):
+        raise InvalidMoodleResponse("conversations_shape")
+    if len(conversations) > INBOX_PAGE_SIZE:
+        raise InvalidMoodleResponse("conversations_limit")
+    kept: list[dict[str, object]] = []
+    for raw in conversations:
+        if not isinstance(raw, dict):
+            raise InvalidMoodleResponse("conversations_item_shape")
+        conversation_id = raw.get("id")
+        kind = raw.get("type")
+        name = raw.get("name")
+        unread = raw.get("unreadcount")
+        favourite = raw.get("isfavourite", False)
+        muted = raw.get("ismuted", False)
+        members = raw.get("members", [])
+        messages = raw.get("messages", [])
+        if (
+            not _moodle_int(conversation_id)
+            or type(kind) is not int
+            or kind not in _CONVERSATION_TYPES
+            or (name is not None and not isinstance(name, str))
+            or (
+                unread is not None
+                and (type(unread) is not int or not 0 <= unread <= MAX_INBOX_UNREAD)
+            )
+            or not _moodle_flag(favourite)
+            or not _moodle_flag(muted)
+            or not isinstance(members, list)
+            or not isinstance(messages, list)
+            or any(not isinstance(member, dict) for member in members)
+        ):
+            raise InvalidMoodleResponse("conversations_item_shape")
+        conversation_type = _CONVERSATION_TYPES[kind]
+        if conversation_type == "self":
+            continue
+        if conversation_type == "individual":
+            fullname = members[0].get("fullname") if members else None
+            if fullname is not None and not isinstance(fullname, str):
+                raise InvalidMoodleResponse("conversations_item_shape")
+            title = _announcement_line(fullname)
+        else:
+            title = _announcement_line(name)
+        kept.append(
+            {
+                "conversation_id": conversation_id,
+                "type": conversation_type,
+                "name": title[:MAX_INBOX_NAME] or None,
+                "unread_count": unread or 0,
+                "favourite": bool(favourite),
+                "muted": bool(muted),
+                "last_message": _last_message(messages, user_id=user_id),
+                "url": f"{root}/message/index.php?convid={conversation_id}",
+            }
+        )
+    return len(conversations), kept
+
+
+def _moodle_flag(value: object) -> bool:
+    return type(value) is bool or (type(value) is int and value in {0, 1})
+
+
+def _last_message(messages: list[object], *, user_id: int) -> dict[str, object] | None:
+    """The newest message of a conversation as bounded plain text, if any."""
+
+    if not messages:
+        return None
+    latest = messages[0]
+    if not isinstance(latest, dict):
+        raise InvalidMoodleResponse("conversations_message_shape")
+    message_id = latest.get("id")
+    sent = latest.get("timecreated")
+    sender = latest.get("useridfrom")
+    text = latest.get("text")
+    if (
+        not _moodle_int(message_id)
+        or type(sent) is not int
+        or not 0 <= sent <= _MAX_EPOCH
+        or type(sender) is not int
+        or (text is not None and not isinstance(text, str))
+    ):
+        raise InvalidMoodleResponse("conversations_message_shape")
+    return {
+        "message_id": message_id,
+        "text": " ".join(plain_activity_text(text).split())[:MAX_INBOX_MESSAGE_TEXT],
+        "time": sent,
+        "from_me": sender == user_id,
+    }
+
+
+def conversation_order(conversation: Mapping[str, object]) -> tuple[int, int]:
+    """Newest last message first; conversations without messages last."""
+
+    last = conversation["last_message"]
+    sent = cast(int, last["time"]) if isinstance(last, dict) else -1
+    return (-sent, -cast(int, conversation["conversation_id"]))
 
 
 def _is_diario_request_url(value: object) -> bool:

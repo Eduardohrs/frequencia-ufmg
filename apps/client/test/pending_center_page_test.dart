@@ -6,11 +6,14 @@ import 'package:timezone/data/latest.dart' as tz_data;
 
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/moodle_inbox_snapshot.dart';
 import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_material_failures.dart';
 import 'package:frequencia_ufmg/features/ufmg/academic_sync_feedback.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
+
+import 'helpers/moodle_inbox_fixture.dart';
 
 final _now = DateTime.utc(2026, 11, 29, 18);
 
@@ -52,6 +55,7 @@ PythonMoodleDate _date() => PythonMoodleDate(
 void main() {
   setUpAll(tz_data.initializeTimeZones);
   _materialTests();
+  _inboxTests();
 
   testWidgets('routes pending attendance and an upcoming activity', (
     tester,
@@ -1019,4 +1023,112 @@ final class _ScheduleGateway implements BackendSchedulePendencyGateway {
     String pendencyId, {
     required PythonScheduleDecision decision,
   }) => throw UnimplementedError();
+}
+
+void _inboxTests() {
+  Widget page(MoodleInboxRepository repository) => MaterialApp(
+    home: PendingCenterPage(
+      courses: const [],
+      sessionsByCourse: const {},
+      datesByCourse: const {},
+      now: () => _now,
+      logger: _Logger(),
+      onOpenAttendance: (_, _) async {},
+      onOpenDate: (_, _) async {},
+      onOpenCalendar: () async {},
+      onOpenSyncIssue: () async {},
+      onReviewSchedules: (_) async {},
+      moodleInboxRepository: repository,
+    ),
+  );
+
+  String subtitle(WidgetTester tester) {
+    final tile = tester.widget<ListTile>(
+      find.descendant(
+        of: find.byKey(const Key('pending-center-moodle-inbox')),
+        matching: find.byType(ListTile),
+      ),
+    );
+    return (tile.subtitle! as Text).data!;
+  }
+
+  MoodleInboxSnapshot snapshot(List<int> unread) =>
+      MoodleInboxSnapshot.fromFirestore(
+        inboxDocument(
+          conversations: [
+            for (final (index, count) in unread.indexed)
+              inboxConversation(id: 100 - index, unread: count),
+          ],
+        ),
+      );
+
+  testWidgets('Avisos opens Moodle messages with the unread total', (
+    tester,
+  ) async {
+    final pending = Completer<MoodleInboxSnapshot?>();
+    final repository = FakeMoodleInboxRepository([
+      pending,
+      snapshot([2, 1]),
+      snapshot([0]),
+    ]);
+    await tester.pumpWidget(page(repository));
+    await tester.pump();
+    expect(subtitle(tester), 'Conversas do Moodle');
+
+    pending.complete(snapshot([2, 1]));
+    await tester.pumpAndSettle();
+    expect(find.text('Mensagens do Moodle'), findsOneWidget);
+    expect(subtitle(tester), '3 mensagens não lidas');
+    expect(find.text('3'), findsOneWidget);
+    // Unread messages are something to look at, so not "Tudo em dia".
+    expect(find.text('Tudo em dia.'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('pending-center-moodle-inbox')));
+    await tester.pumpAndSettle();
+    expect(find.text('Professora Ana'), findsNWidgets(2));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Returning reloads the count.
+    expect(repository.reads, 3);
+    expect(subtitle(tester), 'Nenhuma mensagem não lida');
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+
+  testWidgets('Avisos explains a missing, single or unreadable inbox', (
+    tester,
+  ) async {
+    await tester.pumpWidget(page(FakeMoodleInboxRepository([null])));
+    await tester.pumpAndSettle();
+    expect(subtitle(tester), 'Aparecem após a próxima sincronização');
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      page(
+        FakeMoodleInboxRepository([
+          snapshot([1]),
+        ]),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(subtitle(tester), '1 mensagem não lida');
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      page(FakeMoodleInboxRepository([StateError('offline')])),
+    );
+    await tester.pumpAndSettle();
+    expect(subtitle(tester), 'Conversas do Moodle');
+  });
+
+  testWidgets('an inbox read finishing after closing Avisos is ignored', (
+    tester,
+  ) async {
+    final pending = Completer<MoodleInboxSnapshot?>();
+    await tester.pumpWidget(page(FakeMoodleInboxRepository([pending])));
+    await tester.pumpWidget(const SizedBox());
+    pending.complete(null);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 }
