@@ -12,6 +12,7 @@ from schedule_service import (
     InvalidSchedule,
     SchedulePlan,
     build_schedule_plan,
+    reject_makeup_overlap,
     validate_saved_meeting,
     validate_saved_session,
 )
@@ -62,7 +63,37 @@ class ScheduleRepository:
 
         confirm = _validate_payload(payload)
         course, meetings, sessions, others = self._load(course_id)
-        return self._save_loaded(course_id, payload, confirm, course, meetings, sessions, others)
+        return self._save_loaded(
+            course_id,
+            payload,
+            confirm,
+            course,
+            meetings,
+            sessions,
+            others,
+            other_sessions=self._other_makeups(others),
+        )
+
+    def _other_makeups(
+        self, others: list[tuple[dict[str, Any], list[dict[str, Any]]]]
+    ) -> list[dict[str, Any]]:
+        """Makeup sessions of the other in-person disciplines (CW23)."""
+
+        makeups: list[dict[str, Any]] = []
+        for other, _ in others:
+            if other.get("modality") == "online":
+                continue
+            makeups.extend(
+                session
+                for session in (
+                    _decode_session(document)
+                    for document in self._firestore.list_user_documents(
+                        "courses", str(other["id"]), "sessions"
+                    )
+                )
+                if session["calendar_status"] == "makeup"
+            )
+        return makeups
 
     def load_import_schedules(self, courses: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Load every current meeting collection once for a bulk import."""
@@ -123,6 +154,8 @@ class ScheduleRepository:
         meetings: list[dict[str, Any]],
         sessions: list[dict[str, Any]],
         others: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+        *,
+        other_sessions: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         plan = build_schedule_plan(
             course=course,
@@ -134,6 +167,7 @@ class ScheduleRepository:
             other_schedules=others,
             now=self._now(),
         )
+        reject_makeup_overlap(plan.session_upserts, [*sessions, *(other_sessions or [])])
         if plan.destructive_delete_count and not confirm:
             raise DestructiveScheduleChange(plan.destructive_delete_count)
         updates, deletes = _writes(course_id, course, plan)

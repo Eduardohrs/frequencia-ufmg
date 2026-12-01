@@ -404,3 +404,103 @@ def test_decoders_reject_malformed_firestore_documents(
 ) -> None:
     with pytest.raises(InvalidSchedule):
         decoder(document)
+
+
+def _makeup(
+    identifier: str, starts_at: str, ends_at: str, *, status: str = "makeup"
+) -> dict[str, Any]:
+    return _document(
+        identifier,
+        _session_fields(
+            {
+                **_session(4),
+                "id": identifier,
+                "starts_at": starts_at,
+                "ends_at": ends_at,
+                "calendar_status": status,
+            }
+        ),
+    )
+
+
+def _extended_payload() -> dict[str, Any]:
+    # Extends the period by one Tuesday: 25/08 19:00-20:40 BRT is a new class.
+    return {
+        "starts_on": "2026-08-04T00:00:00Z",
+        "ends_on": "2026-08-25T00:00:00Z",
+        "meetings": [
+            {
+                "id": "tuesday-19",
+                "weekday": 2,
+                "start_minutes": 1140,
+                "lesson_count": 2,
+                "call_count": 1,
+            }
+        ],
+        "confirm_destructive": False,
+    }
+
+
+def test_save_rejects_weekly_class_over_a_makeup_of_the_same_course() -> None:
+    """CW23: a new weekly class cannot land on an active makeup session."""
+    store = FakeFirestore()
+    store.sessions["poo"].append(
+        _makeup("makeup-a", "2026-08-25T23:00:00Z", "2026-08-26T00:40:00Z")
+    )
+
+    with pytest.raises(ScheduleOverlap):
+        _repository(store).save_schedule("poo", _extended_payload())
+
+    assert store.commits == []
+
+
+def test_save_ignores_cancelled_and_reclassified_makeups_and_untouched_classes() -> None:
+    store = FakeFirestore()
+    store.sessions["poo"].extend(
+        [
+            # Cancelled makeup no longer occupies the time.
+            _makeup(
+                "makeup-cancelled",
+                "2026-08-25T22:00:00Z",
+                "2026-08-25T23:40:00Z",
+                status="cancelled",
+            ),
+            # Legacy overlap with an unchanged class is not re-validated.
+            _makeup("makeup-legacy", "2026-08-11T22:30:00Z", "2026-08-12T00:10:00Z"),
+            # A generated class reclassified as makeup is updated in place.
+            _makeup("2026-08-25--tuesday-19", "2026-08-25T21:00:00Z", "2026-08-25T22:40:00Z"),
+        ]
+    )
+
+    result = _repository(store).save_schedule("poo", _extended_payload())
+
+    assert result["changes"]["session_upserts"] == 1
+    assert len(store.commits) == 1
+
+
+def test_save_rejects_weekly_class_over_a_makeup_of_another_course() -> None:
+    """CW23: makeups of other in-person disciplines also block the time."""
+    store = FakeFirestore()
+    other = {**_course("other", "MAT001"), "starts_on": None, "ends_on": None}
+    online = {**_course("remote", "EAD001"), "modality": "online"}
+    store.courses.extend(
+        _document(str(item["id"]), course_to_firestore(item)) for item in (other, online)
+    )
+    store.meetings["other"] = []
+    store.sessions["other"] = [
+        _makeup("makeup-other", "2026-08-25T22:30:00Z", "2026-08-26T00:10:00Z")
+    ]
+    store.sessions["remote"] = [
+        _makeup("makeup-remote", "2026-08-25T22:00:00Z", "2026-08-25T23:40:00Z")
+    ]
+
+    with pytest.raises(ScheduleOverlap):
+        _repository(store).save_schedule("poo", _extended_payload())
+
+    assert store.commits == []
+    assert ("courses", "remote", "sessions") not in store.reads
+    store.sessions["other"] = [
+        _makeup("makeup-other", "2026-08-25T22:30:00Z", "2026-08-26T00:10:00Z", status="no_call")
+    ]
+    _repository(store).save_schedule("poo", _extended_payload())
+    assert len(store.commits) == 1
