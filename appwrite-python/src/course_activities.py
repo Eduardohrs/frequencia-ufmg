@@ -854,13 +854,34 @@ class CourseActivityService:
                     changed_by_course: dict[int, set[int]] = {}
                     update_course_ids = sorted(set(course_by_position.values()))
 
+                    token_updates = getattr(
+                        self._client, "activity_updates_since_with_webservice_token", None
+                    )
+                    update_token = (
+                        getattr(mobile_tokens, "webservice_token", None)
+                        if mobile_tokens is not None
+                        and getattr(mobile_tokens, "term", None) == course["term"]
+                        else None
+                    )
+
                     def fetch_updates(moodle_course_id: int) -> tuple[int, set[int]]:
-                        changed_ids = self._client.activity_updates_since(
-                            session.token,
-                            term=course["term"],
-                            course_id=moodle_course_id,
-                            since=since,
-                        )
+                        # Prefer the mobile web-service token: it needs no UFMG
+                        # SSO session, so change detection keeps working after
+                        # the LTPA expires and skips the SAML Moodle login.
+                        if callable(token_updates) and isinstance(update_token, str):
+                            changed_ids = token_updates(
+                                webservice_token=update_token,
+                                term=course["term"],
+                                course_id=moodle_course_id,
+                                since=since,
+                            )
+                        else:
+                            changed_ids = self._client.activity_updates_since(
+                                session.token,
+                                term=course["term"],
+                                course_id=moodle_course_id,
+                                since=since,
+                            )
                         if not isinstance(changed_ids, set) or not all(
                             type(value) is int for value in changed_ids
                         ):

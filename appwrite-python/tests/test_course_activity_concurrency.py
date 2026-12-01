@@ -2311,3 +2311,39 @@ def test_nine_courses_111_activities_use_course_level_bulk_capture():
     assert result["updated"] == 9 and result["failed"] == 0
     assert len(client.structured_calls) == 9
     assert client.fetch_calls == []
+
+
+def test_incremental_sync_detects_changes_with_the_mobile_token_not_the_ltpa():
+    class TokenUpdatesClient(_IncrementalClient):
+        def __init__(self, index, fetch) -> None:
+            super().__init__(index, fetch)
+            self.token_update_calls: list[tuple[str, int, int]] = []
+
+        def activity_updates_since(self, token, *, term, course_id, since):
+            raise AssertionError("change detection must not use the UFMG session")
+
+        def activity_updates_since_with_webservice_token(
+            self, *, webservice_token, term, course_id, since
+        ):
+            self.token_update_calls.append((webservice_token, course_id, since))
+            return set(self.changed_ids)
+
+    courses = [_course("poo")]
+    index = {"ELEpoo": [_entry(1), _entry(2)]}
+    service, client, _ = _build(
+        courses,
+        index,
+        lambda *, source_id, kind: {"description": "html", "attachments": []},
+        client_class=TokenUpdatesClient,
+    )
+    snapshots = _Snapshots()
+    service.sync_snapshots("owner", now=1_793_188_800, snapshots=snapshots)
+    client.bulk_calls.clear()
+    client.changed_ids = {2}
+
+    result = service.sync_snapshots("owner", now=1_793_188_900, snapshots=snapshots)
+
+    assert result["failed"] == 0
+    ((token, course_id, since),) = client.token_update_calls
+    assert isinstance(token, str) and course_id == 77 and since == 1_793_188_800
+    assert client.bulk_calls == [77]
