@@ -371,3 +371,54 @@ def test_parallel_span_graph_omits_notice_node_without_notice_stage() -> None:
 
     graph = next(fields for event, fields in events if event == "sync_span_graph")
     assert "moodle_notice_snapshot" not in [node["name"] for node in graph["nodes"]]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("parallel_stages", [False, True])
+def test_sync_reads_the_inbox_once_and_survives_its_failure(parallel_stages: bool) -> None:
+    calls: list[tuple[str, int, object]] = []
+    events: list[tuple[str, dict[str, object]]] = []
+
+    def inbox_sync(user_id: str, now: int, content: object = None) -> dict[str, int]:
+        calls.append((user_id, now, content))
+        raise MoodleUnavailable("down")
+
+    result = MoodleSyncService(
+        _Stage({"created": 1}),
+        _Stage({"candidate_total": 2}),
+        _Stage({"direct_download_supported": True}),
+        notice_sync=lambda user_id, now, content=None: {"updated": 1},
+        inbox_sync=inbox_sync,
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        parallel_stages=parallel_stages,
+    ).sync("user-1", now=42)
+
+    assert calls == [("user-1", 42, {"candidate_total": 2})]
+    # The inbox never enters the response, whose keys installed clients validate.
+    assert set(result) == {"dates", "content", "capabilities", "saml_connections"}
+    assert any(
+        event == "academic_sync_stage_failed" and fields["stage"] == "moodle_inbox_snapshot"
+        for event, fields in events
+    )
+    graphs = [fields for event, fields in events if event == "sync_span_graph"]
+    if parallel_stages:
+        assert {
+            "name": "moodle_inbox_snapshot",
+            "depends_on": ["moodle_capability_probe"],
+            "parallel_group": "after_content_discovery",
+        } in graphs[0]["nodes"]  # type: ignore[operator]
+    else:
+        assert graphs == []
+
+
+def test_parallel_span_graph_omits_inbox_node_without_inbox_stage() -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    MoodleSyncService(
+        _Stage({"created": 1}),
+        _Stage({"candidate_total": 2}),
+        _Stage({"direct_download_supported": True}),
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        parallel_stages=True,
+    ).sync("user-1", now=42)
+
+    graph = next(fields for event, fields in events if event == "sync_span_graph")
+    assert "moodle_inbox_snapshot" not in [node["name"] for node in graph["nodes"]]  # type: ignore[attr-defined]

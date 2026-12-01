@@ -27,6 +27,7 @@ import 'data/course_notice_snapshot.dart';
 import 'data/document_store.dart';
 import 'data/firebase_document_store.dart';
 import 'data/identity_verification_cache.dart';
+import 'data/moodle_inbox_snapshot.dart';
 import 'data/cached_academic_overview_repository.dart';
 import 'data/firebase_current_user.dart';
 import 'data/firebase_course_repository.dart';
@@ -184,6 +185,8 @@ Future<void> main() async {
           createFirebaseCourseGradeRepository(userId, logger),
       noticeRepositoryFactory: (userId) =>
           createFirebaseCourseNoticeRepository(userId, logger),
+      moodleInboxRepositoryFactory: (userId) =>
+          createFirebaseMoodleInboxRepository(userId, logger),
       // coverage:ignore-end
       scheduleReadsEnabled: false,
       scheduleWritesEnabled: pythonScheduleWritesEnabled,
@@ -219,6 +222,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.overviewRepository,
     this.gradeRepositoryFactory,
     this.noticeRepositoryFactory,
+    this.moodleInboxRepositoryFactory,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -246,6 +250,8 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final AcademicOverviewRepository? overviewRepository;
   final CourseGradeRepository Function(String userId)? gradeRepositoryFactory;
   final CourseNoticeRepository Function(String userId)? noticeRepositoryFactory;
+  final MoodleInboxRepository Function(String userId)?
+  moodleInboxRepositoryFactory;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -293,6 +299,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           overviewRepository: overviewRepository,
           gradeRepositoryFactory: gradeRepositoryFactory,
           noticeRepositoryFactory: noticeRepositoryFactory,
+          moodleInboxRepositoryFactory: moodleInboxRepositoryFactory,
           scheduleReadsEnabled: scheduleReadsEnabled,
           scheduleWritesEnabled: scheduleWritesEnabled,
           sessionWritesEnabled: sessionWritesEnabled,

@@ -8,10 +8,12 @@ import '../../data/academic_agenda.dart';
 import '../../data/academic_records.dart';
 import '../../data/calendar_status.dart';
 import '../../data/failure_reason.dart';
+import '../../data/moodle_inbox_snapshot.dart';
 import '../../design/app_feedback.dart';
 import '../../design/adaptive_app_shell.dart';
 import '../../observability/app_logger.dart';
 import '../ufmg/academic_sync_feedback.dart';
+import 'moodle_inbox_page.dart';
 import 'pending_material_failures.dart';
 
 typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
@@ -61,6 +63,7 @@ class PendingCenterPage extends StatefulWidget {
     this.isLocalCopy = false,
     this.loadMaterialFailures,
     this.onOpenMaterials,
+    this.moodleInboxRepository,
     super.key,
   });
 
@@ -91,6 +94,10 @@ class PendingCenterPage extends StatefulWidget {
   final Future<void> Function(String? courseId, {required bool retry})?
   onOpenMaterials;
 
+  /// Saved Moodle direct messages; `null` hides the "Mensagens do Moodle"
+  /// entry entirely.
+  final MoodleInboxRepository? moodleInboxRepository;
+
   @override
   State<PendingCenterPage> createState() => _PendingCenterPageState();
 }
@@ -114,10 +121,13 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   bool _sessionsLoadFailed = false;
   Set<String> _failedSessionCourses = const {};
   late bool _sessionsLoaded = !widget.loadSessionsOnOpen;
+  MoodleInboxSnapshot? _inbox;
+  bool _inboxLoaded = false;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_loadInbox());
     unawaited(_loadSchedules());
     unawaited(_loadMaterialFailures());
     if (widget.loadSessionsOnOpen) unawaited(_refreshSessions());
@@ -136,6 +146,44 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
             .catchError((_) => null),
       );
     }
+  }
+
+  Future<void> _loadInbox() async {
+    final repository = widget.moodleInboxRepository;
+    if (repository == null) return;
+    try {
+      final inbox = await repository.readInbox();
+      if (mounted) {
+        setState(() {
+          _inbox = inbox;
+          _inboxLoaded = true;
+        });
+      }
+    } catch (_) {
+      // The repository already logged the failure and had no saved copy:
+      // the entry stays without a count.
+    }
+  }
+
+  Future<void> _openInbox(MoodleInboxRepository repository) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'moodle_inbox'),
+        builder: (_) => MoodleInboxPage(repository: repository),
+      ),
+    );
+    if (mounted) await _loadInbox();
+  }
+
+  String _inboxDescription() {
+    final inbox = _inbox;
+    if (!_inboxLoaded) return 'Conversas do Moodle';
+    if (inbox == null) return 'Aparecem após a próxima sincronização';
+    return switch (inbox.unreadCount) {
+      0 => 'Nenhuma mensagem não lida',
+      1 => '1 mensagem não lida',
+      final count => '$count mensagens não lidas',
+    };
   }
 
   Future<void> _openMaterials(String? courseId, {required bool retry}) async {
@@ -421,7 +469,10 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
         _visibleSyncIssues.isNotEmpty ||
         _scheduleLoadFailed ||
         _sessionsLoadFailed ||
-        _unavailableDateCourses.isNotEmpty;
+        _unavailableDateCourses.isNotEmpty ||
+        (_inbox?.unreadCount ?? 0) > 0;
+    final inboxRepository = widget.moodleInboxRepository;
+    final unreadMessages = _inbox?.unreadCount ?? 0;
     return AdaptiveAppShell(
       externalNavigation: true,
       title: 'Avisos',
@@ -542,7 +593,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                 child: ListTile(
                   leading: const Icon(Icons.edit_calendar_outlined),
                   title: Text(item.course.displayName),
-                  subtitle: Text(_attendanceDate(item.session.startsAt)),
+                  subtitle: Text(saoPauloDateTime(item.session.startsAt)),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => unawaited(_openAttendance(item)),
                 ),
@@ -552,6 +603,23 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
             _SectionTitle('Arquivos'),
             for (final group in materialGroups)
               _materialGroupCard(group.courseId, group.files),
+          ],
+          if (inboxRepository != null) ...[
+            _SectionTitle('Moodle'),
+            Card(
+              key: const Key('pending-center-moodle-inbox'),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: unreadMessages > 0,
+                  label: Text('$unreadMessages'),
+                  child: const Icon(Icons.forum_outlined),
+                ),
+                title: const Text('Mensagens do Moodle'),
+                subtitle: Text(_inboxDescription()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => unawaited(_openInbox(inboxRepository)),
+              ),
+            ),
           ],
           if (upcoming.isNotEmpty) ...[
             _SectionTitle('Nos próximos 7 dias'),
@@ -568,7 +636,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                         : 'Aula',
                   ),
                   subtitle: Text(
-                    '${item.course.displayName} · ${_attendanceDate(item.entry.startsAt)}',
+                    '${item.course.displayName} · ${saoPauloDateTime(item.entry.startsAt)}',
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () =>
@@ -604,7 +672,8 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   }
 }
 
-String _attendanceDate(DateTime value) {
+/// "dd/MM/yyyy · HH:mm" in São Paulo time, shared by Avisos screens.
+String saoPauloDateTime(DateTime value) {
   final local = tz.TZDateTime.from(value, tz.getLocation('America/Sao_Paulo'));
   final day = local.day.toString().padLeft(2, '0');
   final month = local.month.toString().padLeft(2, '0');

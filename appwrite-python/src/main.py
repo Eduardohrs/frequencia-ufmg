@@ -89,6 +89,10 @@ from moodle_grade_snapshot import (  # noqa: E402
     MoodleGradeSnapshotRepository,
     MoodleGradeSnapshotService,
 )
+from moodle_inbox_snapshot import (  # noqa: E402
+    MoodleInboxSnapshotRepository,
+    MoodleInboxSnapshotService,
+)
 from moodle_material import MoodleMaterialService  # noqa: E402
 from moodle_material_catalog import MoodleMaterialCatalogService  # noqa: E402
 from moodle_material_catalog_repository import (  # noqa: E402
@@ -2738,6 +2742,14 @@ def _moodle_notice_sync(firestore: Any, client: Any, tokens: Any, telemetry: Any
     return lambda uid, now, content=None: service.sync(uid, now=now, content=content)
 
 
+def _moodle_inbox_sync(firestore: Any, client: Any, tokens: Any, telemetry: Any = None) -> Any:
+    """Build the best-effort Moodle direct-message inbox stage for one sync."""
+    service = MoodleInboxSnapshotService(
+        client, tokens, MoodleInboxSnapshotRepository(firestore), telemetry=telemetry
+    )
+    return lambda uid, now, content=None: service.sync(uid, now=now, content=content)
+
+
 def _moodle_sync_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None, *, force: bool = False
 ) -> MoodleSyncService:
@@ -2802,6 +2814,7 @@ def _moodle_sync_service(
         ),
         grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
         notice_sync=_moodle_notice_sync(firestore, client, moodle_tokens, telemetry),
+        inbox_sync=_moodle_inbox_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,
@@ -2907,6 +2920,7 @@ def _unified_academic_sync_service(
         ),
         grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
         notice_sync=_moodle_notice_sync(firestore, client, moodle_tokens, telemetry),
+        inbox_sync=_moodle_inbox_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,

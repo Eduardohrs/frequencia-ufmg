@@ -605,6 +605,44 @@ service cloud.firestore {
       allow delete: if owns(userId);
     }
 
+    // Moodle direct-message inbox (conversation list with the latest message
+    // of each), captured on the Moodle sync. One bounded JSON snapshot per
+    // user; the app only reads it. Messages never go to logs.
+    function isValidMoodleInboxSnapshot(data) {
+      return hasExactFields(data, [
+          'schemaVersion', 'term', 'conversationsJson', 'conversationsHash',
+          'conversationCount', 'unreadCount', 'capturedAt'
+        ])
+        && data.schemaVersion == 1
+        && data.term is string
+        && data.term.matches('^20[2-9][0-9]-[12]$')
+        && data.conversationsJson is string
+        && data.conversationsJson.size() >= 2
+        && data.conversationsJson.size() <= 200000
+        && data.conversationsHash is string
+        && data.conversationsHash.matches('^[0-9a-f]{64}$')
+        && data.conversationCount is int
+        && data.conversationCount >= 0
+        && data.conversationCount <= 200
+        && data.unreadCount is int
+        && data.unreadCount >= 0
+        && data.unreadCount <= 2000000
+        && data.capturedAt is timestamp
+        && data.capturedAt <= request.time + duration.value(5, 'm');
+    }
+
+    match /users/{userId}/moodleInbox/{docId} {
+      allow get: if owns(userId) && docId == 'current';
+      // The app reads the one-document collection through its list store.
+      allow list, delete: if owns(userId);
+      allow create: if owns(userId) && docId == 'current'
+        && isValidMoodleInboxSnapshot(request.resource.data);
+      // An older, slower sync must not overwrite a newer capture.
+      allow update: if owns(userId) && docId == 'current'
+        && isValidMoodleInboxSnapshot(request.resource.data)
+        && request.resource.data.capturedAt >= resource.data.capturedAt;
+    }
+
     match /users/{userId}/logs/{logId} {
       allow read: if owns(userId);
       allow create: if owns(userId)
