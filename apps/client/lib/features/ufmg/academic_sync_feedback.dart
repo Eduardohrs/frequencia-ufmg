@@ -62,6 +62,10 @@ List<AcademicSyncIssue> unifiedSyncIssues(
   if (result.moodle.dates.unmatched > 0)
     const AcademicSyncIssue('', '', 'dates', 'unmatched_dates'),
 ];
+
+List<AcademicSyncIssue> pendingCenterSyncIssues(
+  PythonUnifiedAcademicSyncResult? result,
+) => result == null ? const [] : unifiedSyncIssues(result);
 Map<String, Object> sigaSyncDetails(PythonUFMGSigaSyncResult result) => {
   'courses_created': result.courses.created,
   'courses_existing': result.courses.existing,

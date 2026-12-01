@@ -154,6 +154,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Decisão registrada'), findsOneWidget);
   });
+
+  testWidgets('opens a single schedule review directly from its pending ID', (
+    tester,
+  ) async {
+    final gateway = _PendencyGateway()
+      ..extra = const [
+        PythonSchedulePendency(
+          id: 'pend-9',
+          courseId: 'c9',
+          courseCode: 'DCC999',
+          courseName: 'Revisão pontual',
+          currentSchedule: 'seg 08:00 (2 aulas)',
+          newSchedule: 'qua 10:00 (2 aulas)',
+          reason: 'manual_schedule_diverged',
+          status: 'pending',
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => SchedulePendencyReviewDialog(
+                  gateway: gateway,
+                  logger: _Logger(),
+                  initialPendencyId: 'pend-9',
+                ),
+              ),
+              child: const Text('Abrir'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Abrir'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('DCC999'), findsOneWidget);
+    expect(find.textContaining('DCC203'), findsNothing);
+  });
 }
 
 class _Host extends StatelessWidget {

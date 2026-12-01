@@ -178,6 +178,7 @@ class _ProductObserver extends NavigatorObserver {
       'agenda' => 1,
       'absences' => 2,
       'settings' => 3,
+      'pending' => 0,
       'course' => 0,
       _ => _section(previousRoute),
     };

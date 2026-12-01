@@ -13,11 +13,13 @@ class SchedulePendencyReviewDialog extends StatefulWidget {
   const SchedulePendencyReviewDialog({
     required this.gateway,
     required this.logger,
+    this.initialPendencyId,
     super.key,
   });
 
   final BackendSchedulePendencyGateway gateway;
   final AppLogger logger;
+  final String? initialPendencyId;
 
   @override
   State<SchedulePendencyReviewDialog> createState() =>
@@ -48,9 +50,14 @@ class _SchedulePendencyReviewDialogState
         operation: AuditedOperation.ufmgSync,
         action: widget.gateway.listSchedulePendencies,
       );
+      final visibleItems = widget.initialPendencyId == null
+          ? items
+          : items
+                .where((item) => item.id == widget.initialPendencyId)
+                .toList(growable: false);
       if (!mounted) return;
       setState(() {
-        _pendencies = items;
+        _pendencies = visibleItems;
         _loading = false;
       });
     } catch (error, stack) {

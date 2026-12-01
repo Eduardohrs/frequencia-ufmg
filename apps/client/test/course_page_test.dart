@@ -6,6 +6,8 @@ import 'package:frequencia_ufmg/design/course_visuals.dart';
 import 'automatic_checkpoint_scheduler_test.dart' show Harness;
 import 'first_checkpoint_test.dart' as checkpoint_fixture;
 import 'package:frequencia_ufmg/features/ufmg/academic_sync_host.dart';
+import 'package:frequencia_ufmg/features/ufmg/ufmg_connection_page.dart';
+import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:frequencia_ufmg/data/first_checkpoint.dart';
@@ -35,6 +37,7 @@ import 'package:frequencia_ufmg/data/python_overview_repository.dart';
 import 'package:frequencia_ufmg/data/ufmg_sync_schedule.dart';
 import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/courses/course_page.dart';
+import 'package:frequencia_ufmg/features/attendance/attendance_page.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 
@@ -2982,6 +2985,129 @@ void main() {
   });
 
   testWidgets(
+    'home opens the actionable notices page without losing navigation',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'POO',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await tester.pumpWidget(
+        _app(_FakeCourseRepository(courses: [course]), user, now),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('pending-center-open')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Avisos'), findsOneWidget);
+      expect(find.byKey(const Key('pending-center-list')), findsOneWidget);
+      expect(find.byKey(const Key('nav-general-calendar')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Avisos opens exact attendance and schedule review from Home', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'Programação Orientada a Objetos',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final session = SessionRecord(
+      id: 'pending-class',
+      startsAt: now.subtract(const Duration(days: 1)),
+      endsAt: now
+          .subtract(const Duration(days: 1))
+          .add(const Duration(hours: 2)),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.one,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final gateway = _ScheduleUFMGGateway([
+      const PythonSchedulePendency(
+        id: 'schedule-pending',
+        courseId: 'course-1',
+        courseCode: 'DCC203',
+        courseName: 'Programação Orientada a Objetos',
+        currentSchedule: 'terça, 14h',
+        newSchedule: 'quinta, 14h',
+        reason: 'schedule_changed',
+        status: 'pending',
+      ),
+    ]);
+    final sessions = _FakeSessionRepository({
+      course.id: [session],
+    });
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: sessions,
+          overviewRepository: _FakeOverviewRepository(
+            AcademicOverviewSnapshot(
+              courses: [course],
+              sessionsByCourse: {
+                course.id: [session],
+              },
+            ),
+          ),
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: gateway,
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+    final attendanceKey = const Key(
+      'pending-center-attendance-course-1-pending-class',
+    );
+    expect(find.byKey(attendanceKey), findsOneWidget);
+    expect(
+      find.byKey(const Key('pending-center-schedule-schedule-pending')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(attendanceKey));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Frequência • Programação Orientada a Objetos'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byKey(attendanceKey), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('pending-center-schedule-schedule-pending')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Pendências de horário'), findsOneWidget);
+    expect(find.text('Programação Orientada a Objetos'), findsWidgets);
+    await tester.tap(find.text('Fechar'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
     'course tiles label the next item by kind, explain saldo and sem chamada',
     (tester) async {
       CourseRecord tileCourse(String id, String code, {String? policy}) =>
@@ -3180,7 +3306,7 @@ void main() {
       );
       final courseRepository = _FakeCourseRepository(courses: [course]);
       final sessionRepository = _FakeSessionRepository({
-        'course-1': [_session('session-1', DateTime.utc(2026, 9, 28, 12))],
+        'course-1': [_session('session-1', DateTime.utc(2026, 9, 26, 12))],
       });
       final logger = _RecordingAppLogger();
 
@@ -3211,12 +3337,141 @@ void main() {
       expect(logger.events, contains('academic_overview_fallback_succeeded'));
       sessionRepository.listedCourseIds.clear();
 
+      await tester.tap(find.byKey(const Key('pending-center-open')));
+      await tester.pumpAndSettle();
+      final attendanceKey = const Key(
+        'pending-center-attendance-course-1-session-1',
+      );
+      expect(find.byKey(attendanceKey), findsOneWidget);
+      await tester.tap(find.byKey(attendanceKey));
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendancePage), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
       await tester.tap(find.byKey(const Key('nav-general-calendar')));
       await tester.pumpAndSettle();
 
       expect(sessionRepository.listedCourseIds, contains('course-1'));
     },
   );
+
+  testWidgets('Avisos shows refreshed dates after syncing from a notice', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'POO',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final overview = _FakeOverviewRepository(
+      AcademicOverviewSnapshot(
+        courses: [course],
+        sessionsByCourse: {course.id: const []},
+        unavailableDateCourses: {course.id},
+      ),
+    );
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository({course.id: const []}),
+          overviewRepository: overview,
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: _ScheduleUFMGGateway(const []),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('pending-center-dates-unavailable')),
+      findsOneWidget,
+    );
+
+    overview.snapshot = AcademicOverviewSnapshot(
+      courses: [course],
+      sessionsByCourse: {course.id: const []},
+      datesByCourse: {
+        course.id: [
+          PythonMoodleDate(
+            id: 'moodle-1',
+            courseId: course.id,
+            courseCode: 'DCC203',
+            title: 'Lista nova',
+            kind: 'assignment',
+            dueAt: now.add(const Duration(days: 1)),
+          ),
+        ],
+      },
+    );
+    await tester.tap(find.byKey(const Key('pending-center-dates-unavailable')));
+    await tester.pumpAndSettle();
+    expect(find.byType(UFMGConnectionPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PendingCenterPage), findsOneWidget);
+    expect(
+      find.byKey(const Key('pending-center-dates-unavailable')),
+      findsNothing,
+    );
+    expect(find.text('Lista nova'), findsOneWidget);
+  });
+
+  testWidgets('Avisos shows a retry when fallback session reads fail', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'POO',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final sessionRepository = _FakeSessionRepository()
+      ..listError = StateError('temporary read failure');
+
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: sessionRepository,
+          overviewRepository: _FailingOverviewRepository(),
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('pending-center-sessions-error')),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+    expect(sessionRepository.listedCourseIds.length, greaterThanOrEqualTo(2));
+  });
 
   testWidgets('alerts about unresolved attendance from an earlier day', (
     tester,
@@ -5461,7 +5716,7 @@ final class _FakeSessionRepository implements SessionRepository {
 final class _FakeOverviewRepository implements AcademicOverviewRepository {
   _FakeOverviewRepository(this.snapshot);
 
-  final AcademicOverviewSnapshot snapshot;
+  AcademicOverviewSnapshot snapshot;
   Object? error;
   int loadCalls = 0;
   AcademicOverviewSnapshot? cached;
@@ -5751,6 +6006,21 @@ class _UFMGGateway implements BackendUFMGSessionGateway {
   @override
   Future<PythonUFMGSessionStatus> disconnectUFMG() =>
       throw UnimplementedError();
+}
+
+final class _ScheduleUFMGGateway extends _UFMGGateway
+    implements BackendSchedulePendencyGateway {
+  _ScheduleUFMGGateway(this.items);
+  final List<PythonSchedulePendency> items;
+
+  @override
+  Future<List<PythonSchedulePendency>> listSchedulePendencies() async => items;
+
+  @override
+  Future<PythonSchedulePendency> decideSchedulePendency(
+    String pendencyId, {
+    required PythonScheduleDecision decision,
+  }) async => items.singleWhere((item) => item.id == pendencyId);
 }
 
 final class _ProgressUFMGGateway extends _UFMGGateway

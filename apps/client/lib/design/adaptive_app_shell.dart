@@ -4,19 +4,19 @@ class AdaptiveAppShell extends StatelessWidget {
   const AdaptiveAppShell({
     required this.title,
     required this.selectedIndex,
-    required this.onDestinationSelected,
     required this.body,
+    this.onDestinationSelected,
     this.actions = const [],
     this.externalNavigation = false,
     super.key,
-  });
+  }) : assert(externalNavigation || onDestinationSelected != null);
 
   static const desktopBreakpoint = 840.0;
   static const contentMaxWidth = 1040.0;
 
   final String title;
   final int selectedIndex;
-  final ValueChanged<int> onDestinationSelected;
+  final ValueChanged<int>? onDestinationSelected;
   final Widget body;
   final List<Widget> actions;
   final bool externalNavigation;
@@ -44,7 +44,7 @@ class AdaptiveAppShell extends StatelessWidget {
               ? null
               : AppBottomNavigation(
                   selectedIndex: selectedIndex,
-                  onSelected: onDestinationSelected,
+                  onSelected: onDestinationSelected!,
                 ),
           body: SafeArea(
             child: Row(
@@ -53,7 +53,7 @@ class AdaptiveAppShell extends StatelessWidget {
                 if (usesRail && !externalNavigation) ...[
                   AppSideNavigation(
                     selectedIndex: selectedIndex,
-                    onSelected: onDestinationSelected,
+                    onSelected: onDestinationSelected!,
                   ),
                   VerticalDivider(width: 1, color: separator),
                 ],

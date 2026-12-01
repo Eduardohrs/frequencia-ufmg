@@ -38,10 +38,13 @@ import '../../observability/audited_operation.dart';
 import '../../observability/operation_diagnostics.dart';
 import '../attendance/absence_dashboard_page.dart';
 import '../attendance/attendance_page.dart';
+import '../notifications/pending_center_page.dart';
 import '../schedule/general_calendar_page.dart';
 import '../ufmg/ufmg_connection_page.dart';
 import '../ufmg/academic_sync_controller.dart';
 import '../ufmg/academic_sync_banner.dart';
+import '../ufmg/academic_sync_feedback.dart';
+import '../ufmg/schedule_pendency_review_dialog.dart';
 import 'course_editor_dialog.dart';
 import 'course_hub_page.dart';
 
@@ -1538,6 +1541,120 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
     if (mounted) await _loadPastPendingCount(_courses);
   }
 
+  Future<void> _openPendingCenter() async {
+    final scheduleGateway = widget.ufmgSessionGateway;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'pending'),
+        builder: (_) => PendingCenterPage(
+          courses: _courses,
+          sessionsByCourse: _sessionsByCourse,
+          loadSessions: () async {
+            final sessions = <String, List<SessionRecord>>{};
+            final failedCourseIds = <String>{};
+            final courses = _courses;
+            await Future.wait([
+              for (final course in courses)
+                () async {
+                  try {
+                    sessions[course.id] = await widget.sessionRepository
+                        .listSessions(course.id);
+                  } catch (error, stackTrace) {
+                    failedCourseIds.add(course.id);
+                    await widget.logger.recordError(
+                      error,
+                      stackTrace,
+                      context: 'pending_center_course_sessions',
+                      parameters: {'course_id': course.id},
+                    );
+                  }
+                }(),
+            ]);
+            // Callbacks reload this page before returning, so the center
+            // receives the same refreshed dates, gaps and sync issues.
+            return PendingSessionLoadResult(
+              sessionsByCourse: sessions,
+              failedCourseIds: failedCourseIds,
+              courses: courses,
+              datesByCourse: _datesByCourse,
+              unavailableDateCourses: _unavailableDateCourses,
+              syncIssues: pendingCenterSyncIssues(_academicSync?.result),
+              isLocalCopy: _usingLocalCopy,
+            );
+          },
+          loadSessionsOnOpen: !_usingOverviewSnapshot,
+          datesByCourse: _datesByCourse,
+          now: widget.now,
+          logger: widget.logger,
+          isLocalCopy: _usingLocalCopy,
+          syncIssues: pendingCenterSyncIssues(_academicSync?.result),
+          unavailableDateCourses: _unavailableDateCourses,
+          scheduleGateway: scheduleGateway is BackendSchedulePendencyGateway
+              ? scheduleGateway as BackendSchedulePendencyGateway
+              : null,
+          onOpenAttendance: _openAttendanceRecord,
+          onOpenDate: _openUpcomingEntry,
+          onOpenCalendar: _openGeneralCalendar,
+          onOpenSyncIssue: _openUFMGConnection,
+          onReviewSchedules: _reviewSchedulePendencies,
+        ),
+      ),
+    );
+    if (mounted) await _load();
+  }
+
+  Future<void> _reviewSchedulePendencies([String? pendencyId]) async {
+    final gateway = widget.ufmgSessionGateway;
+    if (gateway is! BackendSchedulePendencyGateway) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SchedulePendencyReviewDialog(
+        gateway: gateway as BackendSchedulePendencyGateway,
+        logger: widget.logger,
+        initialPendencyId: pendencyId,
+      ),
+    );
+    if (mounted) await _load();
+  }
+
+  Future<void> _openAttendanceRecord(
+    CourseRecord course,
+    SessionRecord session,
+  ) async {
+    final initialSessions = List<SessionRecord>.of(
+      _sessionsByCourse[course.id] ?? const <SessionRecord>[],
+    );
+    final sessionIndex = initialSessions.indexWhere(
+      (item) => item.id == session.id,
+    );
+    if (sessionIndex == -1) {
+      initialSessions.add(session);
+    } else {
+      initialSessions[sessionIndex] = session;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'course'),
+        builder: (_) => AttendancePage(
+          courseId: course.id,
+          courseCode: course.code,
+          courseName: course.displayName,
+          initialSessionId: session.id,
+          initialSessions: _usingOverviewSnapshot ? initialSessions : null,
+          repository: widget.sessionRepository,
+          logger: widget.logger,
+          attendanceEvaluator: widget.attendanceEvaluator,
+          sessionGateway: widget.sessionGateway,
+          sessionWritesEnabled: widget.sessionWritesEnabled,
+          androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
+          location: tz.getLocation('America/Sao_Paulo'),
+          now: widget.now,
+        ),
+      ),
+    );
+    if (mounted) await _loadPastPendingCount(_courses);
+  }
+
   Future<String?> _save(CourseRecord? existing, CourseInput input) async {
     final normalizedCode = input.code.toUpperCase();
     final duplicate = _courses.any(
@@ -1753,12 +1870,18 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         ),
       ),
     );
+    Widget pendingCenterButton() => IconButton(
+      key: const Key('pending-center-open'),
+      tooltip: 'Avisos',
+      onPressed: _openPendingCenter,
+      icon: const Icon(Icons.notifications_none_outlined),
+    );
     return AdaptiveAppShell(
       externalNavigation: _navigation != null,
       title: 'Início',
       selectedIndex: 0,
       onDestinationSelected: _selectDestination,
-      actions: [profileMenu(), const SizedBox(width: 8)],
+      actions: [pendingCenterButton(), profileMenu(), const SizedBox(width: 8)],
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 24, 20, 40),
         children: [
