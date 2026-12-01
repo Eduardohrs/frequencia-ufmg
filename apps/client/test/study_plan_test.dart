@@ -147,6 +147,17 @@ void main() {
     expect(snapshot.resultFor(code: 'UNI002', term: '2026-2'), isNull);
   });
 
+  test('spells out SIGA attendance however SIGA writes it', () {
+    String? label(String? value) => SigaCourseResult(
+      attendance: value,
+      capturedAt: DateTime.utc(2026),
+    ).attendanceLabel;
+    expect(label('SUFICIENTE'), 'Frequência suficiente');
+    expect(label('Insuficiente'), 'Frequência insuficiente');
+    expect(label('I'), 'Frequência insuficiente');
+    expect(label('PARCIAL'), 'Frequência parcial');
+  });
+
   test('a grade without a final status keeps the grade only', () {
     final snapshot = StudyPlanSnapshot.fromDocument(
       studyPlanDocument(
@@ -174,7 +185,7 @@ void main() {
     expect(result.grade, '70,0');
     expect(result.status, isNull);
     expect(result.statusLabel, isNull);
-    expect(result.attendanceLabel, 'Frequência Parcial');
+    expect(result.attendanceLabel, 'Frequência parcial');
     expect(
       SigaCourseResult(capturedAt: DateTime.utc(2026)).attendanceLabel,
       isNull,
