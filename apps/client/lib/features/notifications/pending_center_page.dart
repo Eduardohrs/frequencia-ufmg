@@ -14,14 +14,26 @@ import '../ufmg/academic_sync_feedback.dart';
 typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
 typedef PendingDateItem = ({CourseRecord course, AgendaEntry entry});
 
+/// Fresh academic snapshot for Avisos. Null fields keep the values already
+/// shown; sessions of courses in [failedCourseIds] keep their last data.
 final class PendingSessionLoadResult {
   const PendingSessionLoadResult({
     required this.sessionsByCourse,
     this.failedCourseIds = const {},
+    this.courses,
+    this.datesByCourse,
+    this.unavailableDateCourses,
+    this.syncIssues,
+    this.isLocalCopy,
   });
 
   final Map<String, List<SessionRecord>> sessionsByCourse;
   final Set<String> failedCourseIds;
+  final List<CourseRecord>? courses;
+  final Map<String, List<PythonMoodleDate>>? datesByCourse;
+  final Set<String>? unavailableDateCourses;
+  final List<AcademicSyncIssue>? syncIssues;
+  final bool? isLocalCopy;
 }
 
 /// Notifications and unresolved work derived from the saved academic snapshot.
@@ -72,6 +84,12 @@ class PendingCenterPage extends StatefulWidget {
 
 class _PendingCenterPageState extends State<PendingCenterPage> {
   List<PythonSchedulePendency> _schedulePendencies = const [];
+  late List<CourseRecord> _courses = widget.courses;
+  late Map<String, List<PythonMoodleDate>> _datesByCourse =
+      widget.datesByCourse;
+  late Set<String> _unavailableDateCourses = widget.unavailableDateCourses;
+  late List<AcademicSyncIssue> _syncIssues = widget.syncIssues;
+  late bool _isLocalCopy = widget.isLocalCopy;
   late Map<String, List<SessionRecord>> _sessionsByCourse = {
     for (final entry in widget.sessionsByCourse.entries)
       entry.key: List<SessionRecord>.of(entry.value),
@@ -92,17 +110,30 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
 
   Future<void> _refreshSessions() async {
     final load = widget.loadSessions;
-    if (load == null) return;
+    if (load == null || !mounted) return;
     setState(() {
       _loadingSessions = true;
       _sessionsLoadFailed = false;
     });
     try {
-      final sessions = await load();
+      final snapshot = await load();
       if (mounted) {
         setState(() {
-          _sessionsByCourse = sessions.sessionsByCourse;
-          _failedSessionCourses = sessions.failedCourseIds;
+          final courses = snapshot.courses ?? _courses;
+          final courseIds = {for (final course in courses) course.id};
+          _courses = courses;
+          // Keep the last data of courses whose read failed this time.
+          _sessionsByCourse = {
+            for (final entry in _sessionsByCourse.entries)
+              if (courseIds.contains(entry.key)) entry.key: entry.value,
+            ...snapshot.sessionsByCourse,
+          };
+          _datesByCourse = snapshot.datesByCourse ?? _datesByCourse;
+          _unavailableDateCourses =
+              snapshot.unavailableDateCourses ?? _unavailableDateCourses;
+          _syncIssues = snapshot.syncIssues ?? _syncIssues;
+          _isLocalCopy = snapshot.isLocalCopy ?? _isLocalCopy;
+          _failedSessionCourses = snapshot.failedCourseIds;
           _sessionsLoadFailed = _failedSessionCourses.isNotEmpty;
           _sessionsLoaded = true;
           _loadingSessions = false;
@@ -117,9 +148,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
       if (mounted) {
         setState(() {
           _sessionsLoadFailed = true;
-          _failedSessionCourses = {
-            for (final course in widget.courses) course.id,
-          };
+          _failedSessionCourses = {for (final course in _courses) course.id};
           _sessionsLoaded = true;
           _loadingSessions = false;
         });
@@ -129,7 +158,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
 
   Future<void> _loadSchedules() async {
     final gateway = widget.scheduleGateway;
-    if (gateway == null) return;
+    if (gateway == null || !mounted) return;
     setState(() {
       _loadingSchedules = true;
       _scheduleLoadFailed = false;
@@ -157,18 +186,30 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     }
   }
 
+  /// Reloads schedule changes and the academic snapshot after a resolution
+  /// flow returns. Global navigation may have closed Avisos meanwhile.
+  Future<void> _refreshAll() async {
+    if (!mounted) return;
+    await Future.wait([_loadSchedules(), _refreshSessions()]);
+  }
+
   Future<void> _reviewSchedules(String? pendencyId) async {
     await widget.onReviewSchedules(pendencyId);
-    await Future.wait([_loadSchedules(), _refreshSessions()]);
+    await _refreshAll();
+  }
+
+  Future<void> _openSyncIssue() async {
+    await widget.onOpenSyncIssue();
+    await _refreshAll();
   }
 
   Future<void> _openAttendance(PendingAttendanceItem item) async {
     await widget.onOpenAttendance(item.course, item.session);
-    await _refreshSessions();
+    if (mounted) await _refreshSessions();
   }
 
   List<AcademicSyncIssue> get _visibleSyncIssues {
-    return widget.syncIssues
+    return _syncIssues
         .where(
           (issue) =>
               issue.stage != 'schedule' ||
@@ -185,7 +226,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     final localNow = tz.TZDateTime.from(widget.now(), location);
     final today = DateTime(localNow.year, localNow.month, localNow.day);
     final pending = <PendingAttendanceItem>[];
-    for (final course in widget.courses) {
+    for (final course in _courses) {
       if (!course.tracksAttendance) continue;
       for (final session
           in _sessionsByCourse[course.id] ?? const <SessionRecord>[]) {
@@ -206,11 +247,11 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     final start = widget.now();
     final end = start.add(const Duration(days: 7));
     final upcoming = <PendingDateItem>[];
-    for (final course in widget.courses) {
+    for (final course in _courses) {
       for (final entry in courseAgenda(
         course,
         _sessionsByCourse[course.id] ?? const <SessionRecord>[],
-        widget.datesByCourse[course.id] ?? const <PythonMoodleDate>[],
+        _datesByCourse[course.id] ?? const <PythonMoodleDate>[],
       )) {
         if (!entry.startsAt.isBefore(start) && entry.startsAt.isBefore(end)) {
           upcoming.add((course: course, entry: entry));
@@ -222,7 +263,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   }
 
   String _syncIssueTitle(AcademicSyncIssue issue) {
-    final course = widget.courses
+    final course = _courses
         .where(
           (item) =>
               item.id == issue.courseId ||
@@ -257,8 +298,9 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
         attendance.isNotEmpty ||
         _schedulePendencies.isNotEmpty ||
         _visibleSyncIssues.isNotEmpty ||
+        _scheduleLoadFailed ||
         _sessionsLoadFailed ||
-        widget.unavailableDateCourses.isNotEmpty;
+        _unavailableDateCourses.isNotEmpty;
     return AdaptiveAppShell(
       externalNavigation: true,
       title: 'Avisos',
@@ -267,7 +309,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
         key: const Key('pending-center-list'),
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 36),
         children: [
-          if (widget.isLocalCopy)
+          if (_isLocalCopy)
             const _QuietNotice(
               icon: Icons.cloud_off_outlined,
               message: 'Mostrando a última cópia salva neste aparelho.',
@@ -296,7 +338,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                   onTap: () => unawaited(
                     issue.stage == 'schedule'
                         ? _reviewSchedules(null)
-                        : widget.onOpenSyncIssue(),
+                        : _openSyncIssue(),
                   ),
                 ),
               ),
@@ -408,9 +450,9 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                 ),
               ),
           ],
-          if (upcoming.isEmpty && widget.unavailableDateCourses.isEmpty)
+          if (upcoming.isEmpty && _unavailableDateCourses.isEmpty)
             _SectionTitle('Próximos 7 dias', subtitle: 'Sem prazos próximos.'),
-          if (widget.unavailableDateCourses.isNotEmpty)
+          if (_unavailableDateCourses.isNotEmpty)
             Card(
               key: const Key('pending-center-dates-unavailable'),
               child: ListTile(
@@ -418,7 +460,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                 title: const Text('Não foi possível conferir todos os prazos'),
                 subtitle: const Text('Toque para atualizar as disciplinas.'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => unawaited(widget.onOpenSyncIssue()),
+                onTap: () => unawaited(_openSyncIssue()),
               ),
             ),
           Align(

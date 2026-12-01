@@ -1547,8 +1547,9 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           loadSessions: () async {
             final sessions = <String, List<SessionRecord>>{};
             final failedCourseIds = <String>{};
+            final courses = _courses;
             await Future.wait([
-              for (final course in _courses)
+              for (final course in courses)
                 () async {
                   try {
                     sessions[course.id] = await widget.sessionRepository
@@ -1564,9 +1565,16 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                   }
                 }(),
             ]);
+            // Callbacks reload this page before returning, so the center
+            // receives the same refreshed dates, gaps and sync issues.
             return PendingSessionLoadResult(
               sessionsByCourse: sessions,
               failedCourseIds: failedCourseIds,
+              courses: courses,
+              datesByCourse: _datesByCourse,
+              unavailableDateCourses: _unavailableDateCourses,
+              syncIssues: pendingCenterSyncIssues(_academicSync?.result),
+              isLocalCopy: _usingLocalCopy,
             );
           },
           loadSessionsOnOpen: !_usingOverviewSnapshot,

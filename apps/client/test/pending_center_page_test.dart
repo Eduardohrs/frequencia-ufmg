@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
@@ -457,6 +459,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Não foi possível carregar as mudanças'), findsOneWidget);
+    expect(find.text('Tudo em dia.'), findsNothing);
     expect(gateway.readCount, 1);
 
     await tester.tap(find.byTooltip('Tentar novamente'));
@@ -605,6 +608,211 @@ void main() {
     await tester.pumpAndSettle();
     expect(openedSync, isTrue);
   });
+
+  testWidgets('partial refresh keeps the last sessions of failed courses', (
+    tester,
+  ) async {
+    final first = _course();
+    final second = CourseRecord(
+      id: 'course-2',
+      code: 'DCC205',
+      name: 'Estruturas de Dados',
+      workload: 60,
+      term: '2026-2',
+      createdAt: _now,
+      updatedAt: _now,
+    );
+    final yesterday = _now.subtract(const Duration(days: 1));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [first, second],
+          sessionsByCourse: {
+            first.id: [_session(id: 'kept', startsAt: yesterday)],
+            second.id: [_session(id: 'solved', startsAt: yesterday)],
+          },
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          loadSessions: () async => PendingSessionLoadResult(
+            sessionsByCourse: {
+              second.id: [
+                _session(id: 'solved', startsAt: yesterday, absences: 0),
+              ],
+            },
+            failedCourseIds: {first.id},
+          ),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('pending-center-attendance-course-2-solved')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('pending-center-attendance-course-2-solved')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('pending-center-attendance-course-1-kept')),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Não foi possível conferir todas as presenças'),
+      findsOneWidget,
+    );
+    expect(find.text('Tudo em dia.'), findsNothing);
+  });
+
+  testWidgets('returning from a sync shows the refreshed snapshot', (
+    tester,
+  ) async {
+    final course = _course();
+    var synced = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: [course],
+          sessionsByCourse: {course.id: const []},
+          datesByCourse: const {},
+          unavailableDateCourses: {course.id},
+          isLocalCopy: true,
+          syncIssues: const [
+            AcademicSyncIssue('course-1', 'DCC203', 'dates', 'update_failed'),
+          ],
+          now: () => _now,
+          logger: _Logger(),
+          loadSessions: () async => PendingSessionLoadResult(
+            sessionsByCourse: {course.id: const []},
+            courses: [course],
+            datesByCourse: synced
+                ? {
+                    course.id: [_date()],
+                  }
+                : const {},
+            unavailableDateCourses: synced ? const {} : {course.id},
+            syncIssues: const [],
+            isLocalCopy: !synced,
+          ),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async => synced = true,
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('pending-center-sync-dates-course-1')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('pending-center-dates-unavailable')));
+    await tester.pumpAndSettle();
+
+    expect(synced, isTrue);
+    expect(
+      find.byKey(const Key('pending-center-dates-unavailable')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('pending-center-sync-dates-course-1')),
+      findsNothing,
+    );
+    expect(
+      find.text('Mostrando a última cópia salva neste aparelho.'),
+      findsNothing,
+    );
+    expect(find.text('Lista de exercícios'), findsOneWidget);
+  });
+
+  for (final flow in ['attendance', 'schedule', 'sync']) {
+    testWidgets('a $flow flow that closes Avisos does not refresh it', (
+      tester,
+    ) async {
+      final course = _course();
+      final navigatorKey = GlobalKey<NavigatorState>();
+      var loads = 0;
+      final release = Completer<void>();
+      Future<void> closeAvisos() {
+        navigatorKey.currentState!.pop();
+        return release.future;
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const SizedBox()),
+      );
+      final gateway = _ScheduleGateway()
+        ..items = const [
+          PythonSchedulePendency(
+            id: 'pendency-1',
+            courseId: 'course-1',
+            courseCode: 'DCC203',
+            courseName: 'Programação Orientada a Objetos',
+            currentSchedule: 'terça, 14h',
+            newSchedule: 'quinta, 14h',
+            reason: 'Mudança da fonte',
+            status: 'pending',
+          ),
+        ];
+      navigatorKey.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PendingCenterPage(
+            courses: [course],
+            sessionsByCourse: {
+              course.id: [
+                _session(
+                  id: 'class-yesterday',
+                  startsAt: _now.subtract(const Duration(days: 1)),
+                ),
+              ],
+            },
+            datesByCourse: const {},
+            unavailableDateCourses: {course.id},
+            now: () => _now,
+            logger: _Logger(),
+            scheduleGateway: gateway,
+            loadSessions: () async {
+              loads++;
+              return const PendingSessionLoadResult(sessionsByCourse: {});
+            },
+            onOpenAttendance: (_, _) => closeAvisos(),
+            onOpenDate: (_, _) async {},
+            onOpenCalendar: () async {},
+            onOpenSyncIssue: closeAvisos,
+            onReviewSchedules: (_) => closeAvisos(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final key = switch (flow) {
+        'attendance' => const Key(
+          'pending-center-attendance-course-1-class-yesterday',
+        ),
+        'schedule' => const Key('pending-center-schedule-pendency-1'),
+        _ => const Key('pending-center-dates-unavailable'),
+      };
+      await tester.ensureVisible(find.byKey(key));
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+      expect(find.byType(PendingCenterPage), findsNothing);
+      release.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PendingCenterPage), findsNothing);
+      expect(loads, 0);
+      expect(gateway.readCount, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
 
 final class _Logger implements AppLogger {

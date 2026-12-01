@@ -6,6 +6,8 @@ import 'package:frequencia_ufmg/design/course_visuals.dart';
 import 'automatic_checkpoint_scheduler_test.dart' show Harness;
 import 'first_checkpoint_test.dart' as checkpoint_fixture;
 import 'package:frequencia_ufmg/features/ufmg/academic_sync_host.dart';
+import 'package:frequencia_ufmg/features/ufmg/ufmg_connection_page.dart';
+import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:frequencia_ufmg/data/first_checkpoint.dart';
@@ -3354,6 +3356,80 @@ void main() {
     },
   );
 
+  testWidgets('Avisos shows refreshed dates after syncing from a notice', (
+    tester,
+  ) async {
+    final course = CourseRecord(
+      id: 'course-1',
+      code: 'DCC203',
+      name: 'POO',
+      workload: 60,
+      term: '2026-2',
+      createdAt: now,
+      updatedAt: now,
+    );
+    final overview = _FakeOverviewRepository(
+      AcademicOverviewSnapshot(
+        courses: [course],
+        sessionsByCourse: {course.id: const []},
+        unavailableDateCourses: {course.id},
+      ),
+    );
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(courses: [course]),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository({course.id: const []}),
+          overviewRepository: overview,
+          overviewReadsEnabled: true,
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: _ScheduleUFMGGateway(const []),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-open')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('pending-center-dates-unavailable')),
+      findsOneWidget,
+    );
+
+    overview.snapshot = AcademicOverviewSnapshot(
+      courses: [course],
+      sessionsByCourse: {course.id: const []},
+      datesByCourse: {
+        course.id: [
+          PythonMoodleDate(
+            id: 'moodle-1',
+            courseId: course.id,
+            courseCode: 'DCC203',
+            title: 'Lista nova',
+            kind: 'assignment',
+            dueAt: now.add(const Duration(days: 1)),
+          ),
+        ],
+      },
+    );
+    await tester.tap(find.byKey(const Key('pending-center-dates-unavailable')));
+    await tester.pumpAndSettle();
+    expect(find.byType(UFMGConnectionPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PendingCenterPage), findsOneWidget);
+    expect(
+      find.byKey(const Key('pending-center-dates-unavailable')),
+      findsNothing,
+    );
+    expect(find.text('Lista nova'), findsOneWidget);
+  });
+
   testWidgets('Avisos shows a retry when fallback session reads fail', (
     tester,
   ) async {
@@ -5640,7 +5716,7 @@ final class _FakeSessionRepository implements SessionRepository {
 final class _FakeOverviewRepository implements AcademicOverviewRepository {
   _FakeOverviewRepository(this.snapshot);
 
-  final AcademicOverviewSnapshot snapshot;
+  AcademicOverviewSnapshot snapshot;
   Object? error;
   int loadCalls = 0;
   AcademicOverviewSnapshot? cached;
