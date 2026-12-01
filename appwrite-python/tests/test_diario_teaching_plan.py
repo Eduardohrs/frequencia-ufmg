@@ -2,9 +2,11 @@ import pytest
 
 from diario_teaching_plan import (
     TeachingPlanParseError,
+    _assessment_from_labels,
     _decimal,
     _label_value,
     _labeled_assessments,
+    _link_scheduled_assessments,
     _optional,
     _required,
     _row_labeled_values,
@@ -171,11 +173,12 @@ def test_keeps_undated_assessments_and_unusual_schedule_hours_without_failing_pl
         </tr>
         <tr>
           <td>1</td><td>27/11/2026</td><td>Sex</td><td>3</td>
-          <td>19:00 - 20:40</td><td>Teórica</td><td>Fechamento</td>
+          <td>19:00 - 20:40</td><td>Teórica</td>
+          <td>Fechamento de notas e sem atividade em sala de aula.</td>
         </tr>
         <tr>
           <td>2</td><td>28/11/2026</td><td>Sáb</td><td>3</td>
-          <td>15:00 - 18:00</td><td>Teórica</td><td>Prova</td>
+          <td>15:00 - 18:00</td><td>Teórica</td><td>Prova 3 (Moodle)</td>
         </tr>
       </table>
     """
@@ -185,6 +188,47 @@ def test_keeps_undated_assessments_and_unusual_schedule_hours_without_failing_pl
     assert result["undated_assessment_total"] == 1
     assert result["assessments"] == []
     assert [row["lesson_count"] for row in result["schedule"]] == [3, 3]
+    assert [row.get("event_type") for row in result["schedule"]] == ["no_class", "assessment"]
+
+
+def test_links_undated_moodle_assessment_to_numbered_schedule_date() -> None:
+    html = """
+      <table>
+        <tr><td>Período:</td><td>2026/2</td><td>Atividade:</td>
+          <td>ELE065 Análise de Circuitos II</td></tr>
+        <tr><td>Turma:</td><td>TTEC</td></tr>
+        <tr><th>Cód.</th><th>Tipo</th><th>Nome</th><th>Data/Hora</th><th>Local</th><th>Valor</th><th>Peso</th></tr>
+        <tr><td>Cód:</td><td>AV3</td><td>Tipo:</td><td>PROVA</td>
+          <td>Nome:</td><td>Avaliação 3</td></tr>
+        <tr><td>Data/Hora:</td><td>Local:</td><td>Moodle</td><td>Valor:</td>
+          <td>15,00</td><td>Peso:</td><td>1,00</td></tr>
+        <tr><th>Descrição</th><th>Valor Parcial</th></tr>
+        <tr><td>Soma das avaliações</td><td>100,00</td></tr>
+        <tr><th>Aula</th><th>Data</th><th>Dia</th><th>Horas Aula</th>
+          <th>Horário</th><th>Tipo</th><th>Assunto</th></tr>
+        <tr><td>18</td><td>27/11/2026</td><td>Sex</td><td>3</td>
+          <td>19:00 - 20:40</td><td>Teórica</td>
+          <td>Fechamento de notas e sem atividade em sala de aula.</td></tr>
+        <tr><td>19</td><td>28/11/2026</td><td>Sáb</td><td>3</td>
+          <td>15:00 - 18:00</td><td>Teórica</td><td>Prova 3 (Moodle)</td></tr>
+      </table>
+    """
+
+    result = parse_teaching_plan_html(html)
+
+    assert result["undated_assessment_total"] == 0
+    assert result["assessments"] == [
+        {
+            "code": "AV3",
+            "kind": "PROVA",
+            "title": "Avaliação 3",
+            "scheduled_at": "2026-11-28T15:00:00-03:00",
+            "location": "Moodle",
+            "value": "15.00",
+            "weight": "1.00",
+        }
+    ]
+    assert [row.get("event_type") for row in result["schedule"]] == ["no_class", "assessment"]
 
 
 def test_rejects_a_document_without_all_required_sections() -> None:
@@ -469,6 +513,58 @@ def test_labeled_assessment_rejects_incomplete_records() -> None:
         _labeled_assessments([["Cód. Avl:", "AV1"]])
 
 
+def test_labeled_assessment_rejects_a_present_but_empty_required_value() -> None:
+    with pytest.raises(ValueError):
+        _assessment_from_labels(
+            {"code": "AV1", "tipo": "PROVA", "nome": "", "valor": "10", "peso": "1"}
+        )
+
+
+def test_schedule_link_only_uses_unambiguous_numbered_assessments() -> None:
+    undated = [
+        {"code": "AV1", "title": "Prova 1", "scheduled_at": None},
+        {"code": "AV2", "title": "Prova 2a", "scheduled_at": None},
+        {"code": "av2", "title": "Prova 2b", "scheduled_at": None},
+    ]
+    schedule: list[dict[str, object]] = [
+        {"event_type": "no_class", "subject": "Prova 1", "date": "2026-09-01"},
+        {"event_type": "assessment", "subject": "Exame especial", "date": "2026-09-02"},
+        {"event_type": "assessment", "subject": "Prova 2", "date": "2026-09-03"},
+        {
+            "event_type": "assessment",
+            "subject": "PROVA 1 - unidades 1 e 2",
+            "date": "2026-09-04",
+            "starts_at": "19:00",
+        },
+    ]
+
+    linked, remaining = _link_scheduled_assessments([], undated, schedule)
+
+    assert linked == [
+        {"code": "AV1", "title": "Prova 1", "scheduled_at": "2026-09-04T19:00:00-03:00"}
+    ]
+    assert [item["title"] for item in remaining] == ["Prova 2a", "Prova 2b"]
+
+
+@pytest.mark.parametrize(
+    "subject,event_type",
+    [
+        ("Sem atividade em sala", "no_class"),
+        ("Sem aula - feriado", "no_class"),
+        ("Prova 2", "assessment"),
+        ("Avaliação final", "assessment"),
+        ("Conteúdo disponibilizado online", "online_content"),
+        ("Herança", None),
+    ],
+)
+def test_schedule_entry_classifies_rows_that_are_not_ordinary_classes(
+    subject: str, event_type: str | None
+) -> None:
+    entry = _schedule_entry(["7", "14/09/2026", "Seg", "2", "19:00 - 20:40", "Teórica", subject])
+
+    assert entry.get("event_type") == event_type
+
+
 def test_labeled_cells_support_inline_and_terminal_labels() -> None:
     labels = ("cod avl", "tipo", "nome")
     assert _row_labeled_values(["Cód. Avl: AV1", "Tipo PROVA", "Nome:"], labels) == {
@@ -505,9 +601,7 @@ def test_schedule_entry_exposes_a_stable_occurrence_key() -> None:
 
 
 def test_schedule_entry_preserves_supported_source_count_for_reconciliation() -> None:
-    entry = _schedule_entry(
-        ["7", "14/09/2026", "Seg", "3", "19:00 - 20:40", "Teórica", "Herança"]
-    )
+    entry = _schedule_entry(["7", "14/09/2026", "Seg", "3", "19:00 - 20:40", "Teórica", "Herança"])
 
     assert entry["lesson_count"] == 3
 

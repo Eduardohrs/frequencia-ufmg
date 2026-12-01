@@ -253,108 +253,9 @@ def test_token_change_drops_per_sync_discovery_memos():
     assert len(enrolled) == 2
 
 
-_ACTIVITY_PAGE = b'<main id="region-main"><div id="intro">Task</div></main>'
-
-
-class _ActivityPageClient(MoodleStructuredDatesClient):
-    def __init__(self, events):
-        super().__init__(telemetry=lambda event, fields: events.append((event, dict(fields))))
-        self.opens = 0
-
-    def _connect(self, token, term):
-        return "/20262", "/20262/lib/ajax/service.php", "session-key"
-
-    def _open(self, request):
-        self.opens += 1
-        return _ACTIVITY_PAGE, request.full_url, "text/html"
-
-
-def _cache_outcomes(events):
-    return [f["outcome"] for e, f in events if e == "moodle_activity_page_cache"]
-
-
-def test_fetch_activity_memoizes_one_page_per_activity_and_returns_copies():
-    events = []
-    client = _ActivityPageClient(events)
-    first = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-    second = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-    assert client.opens == 1
-    assert first == second
-    first["description"] = "mutated"
-    again = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-    assert again["description"] == "Task"
-    client.fetch_activity("token-a", term="2026-2", source_id=21, kind="assign")
-    client.fetch_activity("token-b", term="2026-2", source_id=20, kind="assign")
-    client.fetch_activity("token-a", term="2027-1", source_id=20, kind="assign")
-    assert client.opens == 4
-    assert _cache_outcomes(events) == ["miss", "hit", "hit", "miss", "miss", "miss"]
-
-
-def test_fetch_activity_records_html_field_quality_without_changing_parser_contract():
-    events = []
-    client = _ActivityPageClient(events)
-    detail = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-
-    assert detail["description"] == "Task"
-    assert detail["attachments"] == []
-    assert detail["_html_response_status"] == 200
-    assert detail["_html_response_bytes"] == len(_ACTIVITY_PAGE)
-    assert detail["_html_description_chars"] == 4
-    assert detail["_html_attachment_count"] == 0
-    assert detail["_html_empty_fields"] == ["attachments"]
-
-
-def test_fetch_activity_records_both_empty_optional_fields_as_valid_html():
-    events = []
-    client = _ActivityPageClient(events)
-    empty_page = b'<section id="region-main"><div class="quizinfo">Quiz</div></section>'
-    client._open = lambda request: (
-        empty_page,
-        request.full_url,
-        "text/html",
-    )
-
-    detail = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="quiz")
-
-    assert detail["description"] == ""
-    assert detail["attachments"] == []
-    assert detail["_html_description_chars"] == 0
-    assert detail["_html_attachment_count"] == 0
-    assert detail["_html_empty_fields"] == ["description", "attachments"]
-
-
-def test_fetch_activity_records_nonempty_attachment_quality(monkeypatch):
-    events = []
-    client = _ActivityPageClient(events)
-    monkeypatch.setattr(
-        msd,
-        "parse_activity_page",
-        lambda payload, *, term, kind: {
-            "description": "Instructions",
-            "dates_text": "",
-            "has_due_date": False,
-            "submission_state": "unknown",
-            "submission_text": "",
-            "attachments": [{"name": "file.pdf", "url": "https://moodle/file"}],
-        },
-    )
-
-    detail = client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-
-    assert detail["_html_description_chars"] == len("Instructions")
-    assert detail["_html_attachment_count"] == 1
-    assert detail["_html_empty_fields"] == []
-
-
-def test_fetch_activity_page_cache_cap_bounds_the_memo(monkeypatch):
-    monkeypatch.setattr(msd, "MAX_ACTIVITY_PAGE_CACHE", 0)
-    events = []
-    client = _ActivityPageClient(events)
-    client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-    client.fetch_activity("token-a", term="2026-2", source_id=20, kind="assign")
-    assert client.opens == 2
-    assert not client._activity_page_cache
-    assert _cache_outcomes(events) == ["miss", "miss"]
+def test_structured_dates_client_has_no_activity_html_fetch_method():
+    client = MoodleStructuredDatesClient()
+    assert not hasattr(client, "fetch_activity")
 
 
 def _cm(source_id, module, title, url=None, visible=True):
@@ -435,14 +336,18 @@ def _activity_service(logs, catalog):
     sessions = SimpleNamespace(load=lambda *a, **k: SimpleNamespace(token="synthetic-session"))
     client = SimpleNamespace(
         list_activities=lambda *a, **k: [entry],
-        fetch_activity=lambda *a, **k: {
+        fetch_course_activity_bulk=lambda **k: {"20": {
             "description": "Read this",
+            "dates_text": "",
+            "has_due_date": False,
             "submission_state": "not_submitted",
             "attachments": [],
-        },
+        }},
     )
     tokens = SimpleNamespace(
-        load=lambda *a, **k: SimpleNamespace(term="2026-2", private_token="p" * 32)
+        load=lambda *a, **k: SimpleNamespace(
+            term="2026-2", webservice_token="w" * 32, private_token="p" * 32
+        )
     )
     return CourseActivityService(
         SimpleNamespace(get_course=lambda _: course, list_courses=lambda: [course]),
@@ -574,10 +479,10 @@ def test_sync_snapshots_shares_discovery_snapshot_and_policy_reads_per_course():
     }
     synced = next(f for e, f in logs if e == "activity_snapshots_synced")
     assert synced["activity_entries_seen"] == 1
-    assert synced["html_activities"] == 1
-    assert synced["bulk_fallbacks"] == 1
-    assert synced["fallback_by_kind"] == {"assign": 1}
-    assert synced["fallback_reasons"] == {"no_structured_detail": 1}
+    assert synced["html_activities"] == 0
+    assert synced["bulk_fallbacks"] == 0
+    assert synced["fallback_by_kind"] == {}
+    assert synced["fallback_reasons"] == {}
 
 
 def test_persist_success_writes_one_document():

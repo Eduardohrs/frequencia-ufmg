@@ -793,6 +793,7 @@ String _statusName(SituacaoFrequencia status) => switch (status) {
 
 String _calendarLabel(SessionCalendarStatus status) => switch (status) {
   SessionCalendarStatus.noCall => 'Aula sem chamada • presença garantida',
+  SessionCalendarStatus.makeup => 'Reposição • sem frequência',
   SessionCalendarStatus.cancelled ||
   SessionCalendarStatus.holiday => 'Cancelada/feriado • sem frequência',
   _ => '',

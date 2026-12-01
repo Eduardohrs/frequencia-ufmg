@@ -162,13 +162,14 @@ def test_replay_discovery_makes_one_enrolled_and_one_state_batch_for_ten_courses
 
 
 class _ReplayActivityClient:
-    """Activity client replaying the recorded bulk + 11 page fallbacks."""
+    """Activity client replaying the structured endpoint path for the recorded run."""
 
     bulk_activity_details_complete = True
 
     def __init__(self):
         self.updates_calls = []
         self.bulk_calls = []
+        self.module_bulk_calls = []
         self.pages = []
 
     def list_activities(self, token, *, term, course_id, course_code=None):
@@ -185,8 +186,8 @@ class _ReplayActivityClient:
         details = {}
         for entry in ENTRIES[code]:
             if int(entry["source_id"]) in QUIZ_IDS:
-                # Recorded behavior: mod_quiz bulk entries omit description and
-                # attachments, so the client keeps a bounded HTML fallback.
+                # The core activity bulk omits quiz-only fields; the structured
+                # module endpoint supplies them without opening an HTML page.
                 details[entry["source_id"]] = {
                     "_bulk_description_present": False,
                     "_bulk_attachments_present": False,
@@ -194,16 +195,27 @@ class _ReplayActivityClient:
                 }
         return details
 
+    def fetch_course_activity_module_bulk(
+        self, *, webservice_token, private_token, term, course_id, kind
+    ):
+        self.module_bulk_calls.append((course_id, kind))
+        code = next(c for c in COURSE_CODES if COURSE_IDS[c] == course_id)
+        return {
+            entry["source_id"]: {
+                "description": f"Quiz {entry['source_id']} description",
+                "dates_text": "",
+                "has_due_date": True,
+                "submission_state": "not_submitted",
+                "submission_text": "",
+                "attachments": [],
+            }
+            for entry in ENTRIES[code]
+            if entry["kind"] == kind and int(entry["source_id"]) in QUIZ_IDS
+        }
+
     def fetch_activity(self, token, *, term, source_id, kind):
         self.pages.append((source_id, kind))
-        return {
-            "description": f"Quiz {source_id} description",
-            "dates_text": "",
-            "has_due_date": True,
-            "submission_state": "not_submitted",
-            "submission_text": "",
-            "attachments": [{"name": f"quiz-{source_id}.pdf", "url": "https://example.invalid/f"}],
-        }
+        raise AssertionError("sync must not request per-activity HTML")
 
 
 class _ReplaySnapshots:
@@ -244,8 +256,8 @@ class _ReplaySnapshots:
         self.saved[key] = value
 
 
-def test_replay_activity_stage_preserves_entries_and_bounds_the_quiz_fallback():
-    """Recorded run: 115 entries, 104 reused details, 11 HTML pages (6 FIS086 + 5 UNI001)."""
+def test_replay_activity_stage_preserves_entries_without_per_activity_html():
+    """Replay 115 entries and refresh 11 quizzes through two structured bulk calls."""
 
     logs = []
     client = _ReplayActivityClient()
@@ -289,23 +301,26 @@ def test_replay_activity_stage_preserves_entries_and_bounds_the_quiz_fallback():
     assert snapshots.loads == 10
     assert len(client.updates_calls) == 10
     assert sorted(client.bulk_calls) == sorted([COURSE_IDS["FIS086"], COURSE_IDS["UNI001"]])
-    assert len(client.pages) == 11
-    assert {kind for _sid, kind in client.pages} == {"quiz"}
-    assert {sid for sid, _kind in client.pages} == QUIZ_IDS
+    assert sorted(client.module_bulk_calls) == sorted(
+        [(COURSE_IDS["FIS086"], "quiz"), (COURSE_IDS["UNI001"], "quiz")]
+    )
+    assert client.pages == []
     synced = next(f for e, f in logs if e == "activity_snapshots_synced")
     assert synced["activity_entries_seen"] == 115
     assert synced["reused_activities"] == 104
-    assert synced["html_activities"] == 11
-    assert synced["bulk_fallbacks"] == 11
+    assert synced["module_bulk_activities"] == 11
+    assert synced["module_bulk_calls"] == 2
+    assert synced["html_activities"] == 0
+    assert synced["bulk_fallbacks"] == 0
     assert synced["updates_checked"] == 10
     assert synced["updates_changed"] == 11
-    assert synced["fallback_by_kind"] == {"quiz": 11}
-    assert synced["fallback_reasons"] == {"missing_bulk_fields": 11}
+    assert synced["fallback_by_kind"] == {}
+    assert synced["fallback_reasons"] == {}
     read_cache = next(f for e, f in logs if e == "sync_read_cache")
     assert read_cache["catalog_reads"] == 0
     assert read_cache["discovery_shared_courses"] == 10
     assert read_cache["snapshot_reads"] == 10
-    # Every saved snapshot keeps the fallback details (description + attachments).
+    # Every refreshed quiz keeps the structured detail fields.
     for code in COURSE_CODES:
         saved = snapshots.saved[code.lower()]
         quizzes = [a for a in saved["activities"] if a["kind"] == "quiz"]
@@ -313,7 +328,7 @@ def test_replay_activity_stage_preserves_entries_and_bounds_the_quiz_fallback():
         assert len(quizzes) == expected
         for quiz in quizzes:
             assert quiz["description"] == f"Quiz {quiz['source_id']} description"
-            assert quiz["attachments"]
+            assert quiz["attachments"] == []
 
 
 class _TermCourses:

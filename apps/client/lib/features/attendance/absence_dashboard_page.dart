@@ -48,24 +48,31 @@ final class CourseAbsenceSummary {
   final DateTime now;
   final tz.Location location;
 
+  List<SessionRecord> get _countedSessions =>
+      sessions.where(_countsAcademically).toList(growable: false);
+
   int get consumedAbsences => sessions.fold(
     0,
     (total, session) =>
         total +
-        (session.calendarStatus == SessionCalendarStatus.noCall
+        (!_countsAcademically(session) ||
+                session.calendarStatus == SessionCalendarStatus.noCall
             ? 0
             : session.absences ?? 0),
   );
 
-  int get eligibleLessons =>
-      sessions.fold(0, (total, session) => total + session.lessonCount.value);
+  int get eligibleLessons => _countedSessions.fold(
+    0,
+    (total, session) => total + session.lessonCount.value,
+  );
 
   int get absenceLimit => eligibleLessons ~/ 4;
 
   int get remainingAbsences => max(0, absenceLimit - consumedAbsences);
 
   int get pendingSessions => sessions.where((session) {
-    if (session.calendarStatus == SessionCalendarStatus.noCall ||
+    if (!_countsAcademically(session) ||
+        session.calendarStatus == SessionCalendarStatus.noCall ||
         session.absences != null) {
       return false;
     }
@@ -78,7 +85,7 @@ final class CourseAbsenceSummary {
     ).isBefore(DateTime(localNow.year, localNow.month, localNow.day));
   }).length;
 
-  int get presentLessons => sessions.fold(0, (total, session) {
+  int get presentLessons => _countedSessions.fold(0, (total, session) {
     final lessonCount = session.lessonCount.value;
     if (session.calendarStatus == SessionCalendarStatus.noCall) {
       return total + lessonCount;
@@ -96,8 +103,9 @@ final class CourseAbsenceSummary {
   String get remainingMeetingsLabel {
     if (!course.tracksAttendance) return 'Não se aplica';
     if (sessions.isEmpty) return '0 encontros restantes';
-    final lessonCounts = sessions.map((item) => item.lessonCount.value).toSet();
-    final callCounts = sessions.map((item) => item.callCount.value).toSet();
+    final counted = _countedSessions;
+    final lessonCounts = counted.map((item) => item.lessonCount.value).toSet();
+    final callCounts = counted.map((item) => item.callCount.value).toSet();
     if (lessonCounts.length != 1 || callCounts.length != 1) {
       return remainingAbsences == 1
           ? '1 aula de 50 min restante'
