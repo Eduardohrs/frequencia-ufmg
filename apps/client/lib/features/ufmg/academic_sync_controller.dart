@@ -211,7 +211,7 @@ final class AcademicSyncController extends ChangeNotifier {
       visible = issues.isNotEmpty;
       final status = issues.isEmpty ? 'succeeded' : 'partial';
       progress = AcademicSyncProgress(
-        operationId: id,
+        operationId: _operationId ?? id,
         completed: 3,
         status: status,
         reviewRequired: issues.length,
