@@ -154,6 +154,17 @@ void main() {
   testWidgets('explains that the plan was never read', (tester) async {
     await open(tester, _Reader([null]));
     expect(find.byKey(const Key('study-plan-empty')), findsOneWidget);
+    expect(find.textContaining('Consultar novamente'), findsNothing);
+    expect(
+      find.textContaining('Ajustes > Conta acadêmica UFMG > Gerenciar conexão'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('"Atualizar também matrícula e planos"'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('"Sincronizar tudo"'), findsOneWidget);
+    expect(find.textContaining('próxima sincronização'), findsOneWidget);
   });
 
   testWidgets('shows a spinner, an error and retries', (tester) async {

@@ -212,6 +212,73 @@ final class StudyPlanWarning {
   final String detectedAt;
 }
 
+/// SIGA's official result for one course in one term.
+final class SigaCourseResult {
+  const SigaCourseResult({
+    required this.capturedAt,
+    this.grade,
+    this.attendance,
+    this.status,
+  });
+
+  final DateTime capturedAt;
+
+  /// As SIGA shows it (comma decimals, for example `85,0`).
+  final String? grade;
+  final String? attendance;
+  final String? status;
+
+  /// `APROVADA` -> `Aprovada`; null when SIGA has no status.
+  String? get statusLabel => switch (status?.trim()) {
+    null || '' => null,
+    final value => value[0].toUpperCase() + value.substring(1).toLowerCase(),
+  };
+
+  /// SIGA's attendance situation; `S`/`I` are spelled out.
+  String? get attendanceLabel => switch (attendance?.trim().toUpperCase()) {
+    null || '' => null,
+    'S' => 'Frequência suficiente',
+    'I' => 'Frequência insuficiente',
+    _ => 'Frequência ${attendance!.trim()}',
+  };
+}
+
+/// Statuses that describe a course still running or not taken yet.
+const _openStatuses = {'EM CURSO', 'A CURSAR', 'NÃO CURSADA'};
+
+String _normalizedCode(String code) =>
+    code.replaceAll(RegExp(r'\s'), '').toUpperCase();
+
+extension SigaCourseResults on StudyPlanSnapshot {
+  /// The activity with [code] in the term [term] of the current ("vigente")
+  /// plan, only when SIGA already has a grade or a final status for it.
+  SigaCourseResult? resultFor({required String code, required String term}) {
+    final wanted = _normalizedCode(code);
+    for (final plan in plans) {
+      if (plan.kind != StudyPlanKind.current) continue;
+      for (final semester in plan.semesters) {
+        if (semester.term != term) continue;
+        for (final activity in semester.activities) {
+          if (_normalizedCode(activity.code) != wanted) continue;
+          final status = activity.status?.trim().toUpperCase();
+          final finalStatus =
+              status != null &&
+              status.isNotEmpty &&
+              !_openStatuses.contains(status);
+          if (activity.grade == null && !finalStatus) return null;
+          return SigaCourseResult(
+            capturedAt: capturedAt,
+            grade: activity.grade,
+            attendance: activity.attendance,
+            status: finalStatus ? activity.status : null,
+          );
+        }
+      }
+    }
+    return null;
+  }
+}
+
 /// The raw Firestore document and whether it came from the local cache.
 final class StudyPlanDocument {
   const StudyPlanDocument(this.data, {required this.fromCache});

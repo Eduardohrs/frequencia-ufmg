@@ -1,6 +1,7 @@
 import 'fixtures/product_experience_fixture.dart' as experience;
 import 'package:frequencia_ufmg/features/navigation/product_navigation.dart';
 import 'helpers/calendar_controls.dart';
+import 'helpers/study_plan_fixture.dart';
 import 'package:frequencia_ufmg/features/schedule/general_calendar_page.dart';
 import 'package:frequencia_ufmg/design/course_visuals.dart';
 import 'automatic_checkpoint_scheduler_test.dart' show Harness;
@@ -5032,6 +5033,7 @@ void main() {
       WidgetTester tester,
       CourseGradeRepository? grades, {
       BackendUFMGSessionGateway? gateway,
+      StudyPlanSource? studyPlan,
     }) async {
       await tester.pumpWidget(
         _NavigationApp(
@@ -5041,6 +5043,7 @@ void main() {
             now,
             grades: grades,
             gateway: gateway,
+            studyPlan: studyPlan,
           ),
         ),
       );
@@ -5053,8 +5056,10 @@ void main() {
       final grades = _Grades(_gradeSnapshot());
       await pumpHub(tester, grades);
       expect(grades.requested, ['course-1']);
-      expect(find.text('Notas no Moodle'), findsOneWidget);
-      expect(find.text('Nota no Moodle: 8,50'), findsOneWidget);
+      expect(find.text('Notas'), findsOneWidget);
+      expect(find.text('Notas no Moodle'), findsNothing);
+      expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+      expect(find.byKey(const Key('course-hub-grade-siga')), findsNothing);
       expect(find.text('Moodle · atualizada em 21/09 11:13'), findsOneWidget);
       expect(
         find.byKey(const Key('course-hub-grade-items-captured')),
@@ -5077,7 +5082,9 @@ void main() {
           ),
         ),
       );
-      expect(find.text('Nota no Moodle: Sem nota publicada'), findsOneWidget);
+      expect(find.textContaining('Parcial no Moodle'), findsNothing);
+      expect(find.textContaining('Sem nota publicada'), findsNothing);
+      expect(find.text('Nenhuma nota publicada ainda'), findsOneWidget);
       expect(find.textContaining('0,0'), findsNothing);
     });
 
@@ -5133,15 +5140,23 @@ void main() {
           ),
           gateway: gateway,
         );
-        expect(find.text('Nota no Moodle (turma): 8,50'), findsOneWidget);
-        expect(
-          find.text('Nota no Moodle (metaturma): Sem nota publicada'),
-          findsOneWidget,
-        );
+        expect(find.text('Parcial no Moodle (turma): 8,50'), findsOneWidget);
+        // An empty metaturma total with no items is not listed at all.
+        expect(find.textContaining('metaturma'), findsNothing);
+        expect(find.textContaining('Sem nota publicada'), findsNothing);
         expect(find.text('Lista 1'), findsOneWidget);
         expect(find.text('Intervalo 0,00–10,00 · 80,00 %'), findsOneWidget);
         expect(find.text('Comentário: Bom trabalho'), findsOneWidget);
+        // Ungraded items are folded into one line until expanded.
+        expect(find.text('Item de nota'), findsNothing);
+        expect(find.text('1 atividade ainda sem nota'), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(const Key('course-hub-grade-pending-101')),
+        );
+        await tester.tap(find.text('1 atividade ainda sem nota'));
+        await tester.pumpAndSettle();
         expect(find.text('Item de nota'), findsOneWidget);
+        expect(find.text('Sem nota publicada'), findsOneWidget);
         expect(
           find.text('Itens do Moodle · atualizados em 20/09 07:00'),
           findsOneWidget,
@@ -5173,8 +5188,229 @@ void main() {
       ]) {
         await pumpHub(tester, grades);
         expect(find.byKey(const Key('course-hub-grades')), findsNothing);
-        expect(find.textContaining('Nota no Moodle'), findsNothing);
+        expect(find.textContaining('Moodle'), findsNothing);
       }
+    });
+
+    testWidgets('graded items show even when the total is unpublished', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(
+          _gradeSnapshot(
+            totals: const [
+              MoodleGradeTotal(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                grade: null,
+              ),
+            ],
+            courses: [
+              MoodleCourseGradeItems(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                items: const [
+                  MoodleGradeItem(id: 1, type: 'course'),
+                  MoodleGradeItem(
+                    id: 7,
+                    type: 'mod',
+                    name: 'Lista 1',
+                    grade: '8,00',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('Atividades no Moodle'), findsOneWidget);
+      expect(find.text('Lista 1'), findsOneWidget);
+      expect(find.byKey(const Key('course-hub-grades-empty')), findsNothing);
+      expect(find.textContaining('Parcial no Moodle'), findsNothing);
+    });
+
+    testWidgets('SIGA final grade replaces the Moodle partial total', (
+      tester,
+    ) async {
+      final reader = _StudyPlanReader(
+        _sigaPlan(grade: '85,0', attendance: 'S', status: 'APROVADA'),
+      );
+      await pumpHub(
+        tester,
+        _Grades(
+          _gradeSnapshot(
+            courses: [
+              MoodleCourseGradeItems(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                items: const [
+                  MoodleGradeItem(id: 1, type: 'course', grade: '8,50'),
+                  MoodleGradeItem(
+                    id: 7,
+                    type: 'mod',
+                    name: 'Lista 1',
+                    grade: '8,00',
+                  ),
+                  MoodleGradeItem(id: 8, type: 'mod', name: 'Lista 2'),
+                  MoodleGradeItem(id: 9, type: 'mod', name: 'Lista 3'),
+                ],
+              ),
+            ],
+          ),
+        ),
+        studyPlan: StudyPlanSource(reader),
+      );
+      expect(find.text('Notas'), findsOneWidget);
+      expect(find.text('Resultado no SIGA: 85,0'), findsOneWidget);
+      expect(find.text('Frequência suficiente · Aprovada'), findsOneWidget);
+      expect(find.text('SIGA · atualizado em 01/12 12:00'), findsOneWidget);
+      // Never two "final" numbers: the Moodle total is hidden.
+      expect(find.textContaining('Parcial no Moodle'), findsNothing);
+      expect(find.text('8,50'), findsNothing);
+      expect(find.text('Atividades no Moodle'), findsOneWidget);
+      expect(find.text('Lista 1'), findsOneWidget);
+      expect(find.text('2 atividades ainda sem nota'), findsOneWidget);
+      expect(find.text('Lista 2'), findsNothing);
+      expect(find.text('Moodle · atualizada em 21/09 11:13'), findsOneWidget);
+    });
+
+    testWidgets('SIGA status without a grade keeps the Moodle partial', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(_gradeSnapshot()),
+        studyPlan: StudyPlanSource(
+          _StudyPlanReader(
+            _sigaPlan(grade: null, attendance: null, status: 'TRANCADA'),
+          ),
+        ),
+      );
+      expect(find.text('Resultado no SIGA: Trancada'), findsOneWidget);
+      expect(
+        find.byKey(const Key('course-hub-grade-siga-details')),
+        findsNothing,
+      );
+      expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+    });
+
+    testWidgets('SIGA alone shows the card without Moodle grades', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        null,
+        studyPlan: StudyPlanSource(
+          _StudyPlanReader(
+            _sigaPlan(
+              code: ' dcc 203 ',
+              grade: '40,0',
+              attendance: 'I',
+              status: 'REPROVADA POR FREQUÊNCIA',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Resultado no SIGA: 40,0'), findsOneWidget);
+      expect(
+        find.text('Frequência insuficiente · Reprovada por frequência'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('course-hub-grades-captured')), findsNothing);
+      expect(find.byKey(const Key('course-hub-grades-empty')), findsNothing);
+    });
+
+    testWidgets('a course still running in SIGA shows Moodle only', (
+      tester,
+    ) async {
+      for (final plan in <Map<String, Object?>?>[
+        _sigaPlan(grade: null, attendance: null, status: 'EM CURSO'),
+        _sigaPlan(grade: null, attendance: null, status: 'A CURSAR'),
+        _sigaPlan(grade: null, attendance: null, status: null),
+        _sigaPlan(term: '2026-1'),
+        _sigaPlan(code: 'DCC204'),
+        _sigaPlan(kind: 'simulado'),
+        null,
+      ]) {
+        await pumpHub(
+          tester,
+          _Grades(_gradeSnapshot()),
+          studyPlan: StudyPlanSource(_StudyPlanReader(plan)),
+        );
+        expect(find.byKey(const Key('course-hub-grade-siga')), findsNothing);
+        expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+      }
+    });
+
+    testWidgets('an unreadable study plan never hides Moodle grades', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(_gradeSnapshot()),
+        studyPlan: StudyPlanSource(
+          _StudyPlanReader(const {'schemaVersion': 9}),
+        ),
+      );
+      expect(find.byKey(const Key('course-hub-grade-siga')), findsNothing);
+      expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+    });
+
+    testWidgets('metaturma items keep their origin label once each', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(
+          _gradeSnapshot(
+            totals: const [
+              MoodleGradeTotal(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                grade: null,
+              ),
+              MoodleGradeTotal(
+                moodleCourseId: 301,
+                origin: 'metaturma',
+                grade: '7,00',
+              ),
+            ],
+            courses: [
+              MoodleCourseGradeItems(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                items: const [
+                  MoodleGradeItem(id: 7, type: 'mod', name: 'Lista 1'),
+                ],
+              ),
+              MoodleCourseGradeItems(
+                moodleCourseId: 301,
+                origin: 'metaturma',
+                items: const [
+                  MoodleGradeItem(
+                    id: 7,
+                    type: 'mod',
+                    name: 'Lista 1',
+                    grade: '9,00',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('Atividades no Moodle (turma)'), findsOneWidget);
+      expect(find.text('Parcial no Moodle (metaturma): 7,00'), findsOneWidget);
+      expect(find.text('1 atividade ainda sem nota'), findsOneWidget);
+      // The same Moodle item id is listed once only.
+      expect(find.text('Lista 1'), findsNothing);
+      await tester.tap(find.text('1 atividade ainda sem nota'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lista 1'), findsOneWidget);
+      await tester.tap(find.text('1 atividade ainda sem nota'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lista 1'), findsNothing);
     });
   });
 
@@ -6353,6 +6589,7 @@ Widget _hubPage(
   BackendUFMGSessionGateway? gateway,
   Duration materialsLoadTimeout = const Duration(seconds: 20),
   CourseGradeRepository? grades,
+  StudyPlanSource? studyPlan,
   CourseNoticeRepository? notices,
   Future<bool> Function(Uri uri)? openExternalUri,
 }) => CourseHubPage(
@@ -6366,8 +6603,48 @@ Widget _hubPage(
   now: () => now,
   materialsLoadTimeout: materialsLoadTimeout,
   gradeRepository: grades,
+  studyPlanSource: studyPlan,
   noticeRepository: notices,
   openExternalUri: openExternalUri,
+);
+
+final class _StudyPlanReader implements StudyPlanDocumentReader {
+  _StudyPlanReader(this.document);
+  final Map<String, Object?>? document;
+  @override
+  Future<StudyPlanDocument?> read({required bool cacheOnly}) async =>
+      document == null ? null : StudyPlanDocument(document!, fromCache: false);
+}
+
+Map<String, Object?> _sigaPlan({
+  String code = 'DCC203',
+  String term = '2026-2',
+  String kind = 'vigente',
+  String? grade = '85,0',
+  String? attendance = 'S',
+  String? status = 'APROVADA',
+}) => studyPlanDocument(
+  plans: [
+    studyPlanJson(
+      kind: kind,
+      semesters: [
+        {
+          'term': term,
+          'workload': {'min': 360, 'max': null},
+          'globalGrade': null,
+          'activities': [
+            studyPlanActivityJson(code: 'DCC999', grade: '99,0'),
+            studyPlanActivityJson(
+              code: code,
+              grade: grade,
+              attendance: attendance,
+              status: status,
+            ),
+          ],
+        },
+      ],
+    ),
+  ],
 );
 
 final class _Notices implements CourseNoticeRepository {
