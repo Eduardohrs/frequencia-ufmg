@@ -4824,3 +4824,36 @@ def test_registration_draft_delete_storage_failure_is_503(
     result = function.main(FakeContext(FakeRequest("DELETE", "/v1/registration/drafts/draft-1")))
     assert result["status"] == 503
     assert result["body"]["error"] == "draft_store_unavailable"
+
+
+def test_respond_hides_makeup_plan_changes_from_installed_clients() -> None:
+    change = {
+        "action": "create_makeup",
+        "occurrence_key": "2026-11-23T15:00-16:40",
+        "date": "2026-11-23",
+        "starts_at": "15:00",
+        "ends_at": "16:40",
+        "subject": "Prova substitutiva",
+    }
+    kept = {**change, "action": "excluded", "reason": "unsupported_lesson_count"}
+    body = {
+        "status": "succeeded",
+        "result": {
+            "exceptions": [
+                {
+                    "course_code": "ELE065",
+                    "changes": [change, kept, {**change, "action": "classify_as_makeup"}],
+                },
+                {"course_code": "ESA019", "changes": []},
+            ]
+        },
+    }
+    for contract in (None, "2", "3"):
+        headers = {} if contract is None else {"x-academic-contract": contract}
+        context = FakeContext(FakeRequest("GET", "/v1/ufmg/sync/job", headers=headers))
+        response = function._respond(context, body)
+        assert response["body"]["result"]["exceptions"][0]["changes"] == [kept]
+        assert response["body"]["result"]["exceptions"][1]["changes"] == []
+    contract_4 = {"x-academic-contract": "4"}
+    context = FakeContext(FakeRequest("GET", "/v1/ufmg/sync/job", headers=contract_4))
+    assert len(function._respond(context, body)["body"]["result"]["exceptions"][0]["changes"]) == 3

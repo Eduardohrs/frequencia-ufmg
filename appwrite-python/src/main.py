@@ -3245,6 +3245,34 @@ def _header(headers: dict[str, str], name: str) -> str:
     return next((value for key, value in headers.items() if key.lower() == name), "")
 
 
+# Plan changes introduced by #315 (occurrences outside the weekly grade become
+# makeup sessions). Every installed client validates ``changes[].action``
+# against a closed set and rejects the whole sync result on an unknown value,
+# so these stay server-side until a client advertises contract 4.
+_MAKEUP_PLAN_ACTIONS = frozenset({"create_makeup", "classify_as_makeup"})
+
+
+def _without_makeup_plan_changes(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        output: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "changes" and isinstance(item, list):
+                output[key] = [
+                    _without_makeup_plan_changes(change)
+                    for change in item
+                    if not (
+                        isinstance(change, Mapping)
+                        and change.get("action") in _MAKEUP_PLAN_ACTIONS
+                    )
+                ]
+            else:
+                output[key] = _without_makeup_plan_changes(item)
+        return output
+    if isinstance(value, list):
+        return [_without_makeup_plan_changes(item) for item in value]
+    return value
+
+
 def _respond(
     context: Any,
     body: dict[str, Any],
@@ -3316,6 +3344,8 @@ def _respond(
             body["dates"] = legacy_dates(body["dates"])
         if isinstance(body.get("moodle"), Mapping) and "dates" in body["moodle"]:
             body["moodle"] = {**body["moodle"], "dates": legacy_dates(body["moodle"]["dates"])}
+    if contract != "4":
+        body = _without_makeup_plan_changes(body)
     headers = {
         "Cache-Control": "no-store",
         "Vary": "Origin",
