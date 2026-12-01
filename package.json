@@ -18,6 +18,7 @@
     "chokidar": "4.0.3",
     "@firebase/firestore": {
       "@grpc/grpc-js": "1.13.6"
-    }
+    },
+    "tar": "8.0.4"
   }
 }
