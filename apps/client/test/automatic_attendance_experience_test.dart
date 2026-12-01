@@ -8,9 +8,73 @@ import 'package:frequencia_ufmg/features/settings/automatic_attendance_controlle
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/python_overview_repository.dart';
+import 'package:timezone/data/latest.dart' as tz_data;
 import 'fixtures/product_experience_fixture.dart';
+import 'automatic_checkpoint_scheduler_test.dart' as planner;
+import 'first_checkpoint_test.dart' as checkpoint;
 
 void main() {
+  tz_data.initializeTimeZones();
+  test(
+    'coverage date follows the fake clock past the 14-day horizon and refills on reopen',
+    () async {
+      final plan = planner.Harness();
+      final h = ExperienceHarness();
+      addTearDown(h.dispose);
+      h.reports = plan.reports;
+      SessionRecord lesson(String id, int days) {
+        final start = checkpoint.now.add(Duration(days: days));
+        return SessionRecord(
+          id: id,
+          startsAt: start,
+          endsAt: start.add(const Duration(hours: 2)),
+          lessonCount: QuantidadeAulas.two,
+          callCount: NumeroChamadas.one,
+          createdAt: checkpoint.now,
+          updatedAt: checkpoint.now,
+        );
+      }
+
+      final snapshot = AcademicOverviewSnapshot(
+        courses: [checkpoint.course()],
+        sessionsByCourse: {
+          'poo': [lesson('week1', 7), lesson('week3', 20)],
+        },
+      );
+      await h.controller.refresh();
+      expect(h.controller.coverage, isNull);
+      await plan.run(snapshot: snapshot);
+      await h.controller.refresh();
+      expect(
+        h.controller.coverage,
+        'Lembretes agendados até 05/11; abra o app para agendar os próximos.',
+      );
+      // Days pass with the app closed: nothing new is scheduled by itself.
+      plan.clock = checkpoint.now.add(const Duration(days: 8));
+      await h.controller.refresh();
+      expect(h.controller.coveredUntil!.isBefore(plan.clock), isTrue);
+      // Reopening the app re-plans the next window and the date moves on.
+      await plan.run(snapshot: snapshot);
+      await h.controller.refresh();
+      expect(h.controller.coverage, contains('até 18/11;'));
+      h.reports = [
+        for (final r in plan.reports) {...r, 'status': 'succeeded'},
+        {
+          'schedule_origin': 'manual',
+          'status': 'scheduled',
+          'checkpoint_expected_at_ms': 0,
+        },
+      ];
+      await h.controller.refresh();
+      expect(h.controller.coveredUntil, isNull);
+      expect(
+        AutomaticAttendanceController.forceStopNotice,
+        contains('forçar a parada'),
+      );
+    },
+  );
   setUp(
     () => SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty(),

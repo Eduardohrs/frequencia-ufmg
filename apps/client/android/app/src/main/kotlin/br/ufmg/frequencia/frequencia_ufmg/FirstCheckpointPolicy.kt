@@ -46,6 +46,16 @@ object FirstCheckpointPolicy {
         listOf("course_id", "session_id", "starts_at_ms", "ends_at_ms", "campus_id", "lesson_count", "call_count")
             .all { a.optString(it) == b.optString(it) }
 
+    /** Only pending work competes for alarm capacity; finished evidence waits for ack/review. */
+    const val ACTIVE_LIMIT = 50
+    /** Storage bound: unacknowledged terminal evidence is retained, never evicted. */
+    const val STORED_LIMIT = 200
+    fun capacityFailure(stored: List<JSONObject>): String? = when {
+        stored.count { it.optString("status") in listOf("scheduled", "running") } >= ACTIVE_LIMIT -> "checkpoint_limit_reached"
+        stored.size >= STORED_LIMIT -> "checkpoint_storage_full"
+        else -> null
+    }
+
     fun canUnscheduleAutomatic(report: JSONObject): Boolean =
         report.optString("schedule_origin") == "automatic" && report.optString("status") == "scheduled" &&
             !report.has("alarm_received_at_ms")

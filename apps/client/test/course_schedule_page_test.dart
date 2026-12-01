@@ -335,6 +335,7 @@ void main() {
       updatedAt: now,
     );
     final gateway = _FakeScheduleGateway(course: course, meetings: [meeting]);
+    var replans = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: CourseSchedulePage(
@@ -344,17 +345,20 @@ void main() {
           logger: _RecordingAppLogger(),
           scheduleGateway: gateway,
           scheduleWritesEnabled: true,
+          onScheduleChanged: () => replans++,
           now: () => now,
         ),
       ),
     );
     await tester.pumpAndSettle();
+    expect(replans, 0);
     await tester.tap(find.byTooltip('Excluir horário de segunda-feira'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Excluir'));
     await tester.pumpAndSettle();
 
     expect(gateway.meetings, isEmpty);
+    expect(replans, 1);
     expect(find.text('Nenhum horário cadastrado'), findsOneWidget);
   });
 
@@ -905,6 +909,7 @@ void main() {
   testWidgets('updates and removes generated sessions with weekly meetings', (
     tester,
   ) async {
+    var replans = 0;
     final datedCourse = CourseRecord(
       id: course.id,
       code: course.code,
@@ -948,6 +953,7 @@ void main() {
           sessionRepository: sessionRepository,
           logger: _RecordingAppLogger(),
           generator: SessionGenerator(location),
+          onScheduleChanged: () => replans++,
           now: () => now,
         ),
       ),
@@ -963,12 +969,15 @@ void main() {
       sessionRepository.sessions.single.startsAt,
       tz.TZDateTime(location, 2026, 10, 5, 10).toUtc(),
     );
+    // Re-plan only after the regenerated sessions are saved.
+    expect(replans, 1);
 
     await tester.tap(find.byTooltip('Excluir horário de segunda-feira'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Excluir'));
     await tester.pumpAndSettle();
     expect(sessionRepository.sessions, isEmpty);
+    expect(replans, 2);
   });
 
   testWidgets('can confirm removal of recorded attendance', (tester) async {

@@ -269,10 +269,12 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   bool _automationReady = false;
   void _onAutomaticConfiguration() {
     final c = _automaticAttendance;
-    final ready = c?.status != null && c!.next == null && !c.permissionError;
-    final becameReady = ready && !_automationReady;
+    final known = c?.status != null && !c!.permissionError;
+    final ready = known && c.next == null;
+    final changed = ready != _automationReady;
     _automationReady = ready;
-    if (becameReady) _rescheduleFromSettings();
+    // Revocation re-plans too (blocked + logged); an unreadable status does not.
+    if (changed && known) _rescheduleFromSettings();
   }
 
   void _rescheduleFromSettings() {
@@ -501,7 +503,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({String? reconcileTrigger}) async {
     _deliveryDirty = false;
     setState(() {
       _loading = true;
@@ -597,7 +599,10 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         isLocalCopy: _usingLocalCopy,
       );
       if (snapshot != null) {
-        _reconcileCheckpoints(_overviewUpdates.value!, 'overview_loaded');
+        _reconcileCheckpoints(
+          _overviewUpdates.value!,
+          reconcileTrigger ?? 'overview_loaded',
+        );
       }
       recordAgendaPresentation(
         logger: widget.logger,
@@ -621,7 +626,11 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
       );
       if (snapshot == null) {
         unawaited(
-          _loadPastPendingCount(courses, retryOverview: !overviewFallback),
+          _loadPastPendingCount(
+            courses,
+            retryOverview: !overviewFallback,
+            reconcileTrigger: reconcileTrigger,
+          ),
         );
       } else {
         _setPastPending(courses, [
@@ -843,9 +852,10 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   Future<void> _loadPastPendingCount(
     List<CourseRecord> courses, {
     bool retryOverview = true,
+    String? reconcileTrigger,
   }) async {
     if (_usingOverviewSnapshot && retryOverview) {
-      await _load();
+      await _load(reconcileTrigger: reconcileTrigger);
       return;
     }
     try {
@@ -866,7 +876,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             // Separate reads are not an authoritative atomic overview.
             isLocalCopy: true,
           ),
-          'session_catalog_loaded',
+          reconcileTrigger ?? 'session_catalog_loaded',
         );
       }
       _setPastPending(courses, loaded, today: today, location: location);
@@ -1158,6 +1168,11 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                   .firstOrNull;
             },
             calendarNavigation: _calendarNavigation,
+            onScheduleChanged: () {
+              if (mounted) {
+                unawaited(_load(reconcileTrigger: 'schedule_changed'));
+              }
+            },
             onOpenCourse: _openCourseHub,
             course: course,
             allCourses: _courses,

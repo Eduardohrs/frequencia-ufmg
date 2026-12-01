@@ -8,6 +8,8 @@ import 'package:frequencia_ufmg/features/navigation/product_navigation.dart';
 import 'package:frequencia_ufmg/features/settings/settings_page.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:frequencia_ufmg/features/settings/automatic_attendance_controller.dart';
+import 'package:timezone/data/latest.dart' as tz_data;
 import 'fixtures/product_experience_fixture.dart';
 
 void main() {
@@ -398,6 +400,59 @@ void main() {
       },
     );
   }
+  testWidgets(
+    'ready status shows the reminder coverage date and the force-stop limit',
+    (t) async {
+      tz_data.initializeTimeZones();
+      final h = ExperienceHarness();
+      addTearDown(h.dispose);
+      h.reports = [
+        {
+          'schedule_origin': 'automatic',
+          'status': 'scheduled',
+          // 2026-11-16 13:40 in São Paulo.
+          'checkpoint_expected_at_ms': DateTime.utc(
+            2026,
+            11,
+            16,
+            16,
+            40,
+          ).millisecondsSinceEpoch,
+        },
+      ];
+      await t.runAsync(h.controller.refresh);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => AppSettingsPage(
+              user: const AuthUser(id: 'owner', email: 'x@ufmg.br'),
+              logger: h.logger,
+              attendance: h.controller,
+              onStudyPlan: () => showAttendanceSetup(context, h.controller),
+              onSignOut: () async {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      const coverage =
+          'Lembretes agendados até 16/11; abra o app para agendar os próximos.';
+      expect(find.text('Configuração pronta'), findsOneWidget);
+      expect(find.text(coverage), findsOneWidget);
+      expect(
+        find.text(AutomaticAttendanceController.forceStopNotice),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const Key('settings-study-plan')));
+      await t.pumpAndSettle();
+      expect(find.text('Tudo pronto'), findsOneWidget);
+      expect(find.text(coverage), findsNWidgets(2));
+      expect(
+        find.text(AutomaticAttendanceController.forceStopNotice),
+        findsNWidgets(2),
+      );
+    },
+  );
   testWidgets('missing settings status is guided, not a technical checklist', (
     t,
   ) async {
@@ -422,6 +477,10 @@ void main() {
     await t.tap(find.text('Presença nas aulas'));
     await t.pumpAndSettle();
     expect(find.textContaining('Permita notificações'), findsWidgets);
+    expect(
+      find.text(AutomaticAttendanceController.forceStopNotice),
+      findsOneWidget,
+    );
     await t.tap(find.text('Agora não'));
     await t.pumpAndSettle();
     expect(h.controller.showReminder, isFalse);

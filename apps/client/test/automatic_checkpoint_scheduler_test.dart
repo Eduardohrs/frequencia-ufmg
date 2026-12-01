@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/data/automatic_checkpoint_scheduler.dart';
 import 'package:frequencia_ufmg/observability/error_log_details.dart';
 import 'package:frequencia_ufmg/data/python_overview_repository.dart';
+import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'fixtures/campus_location_fixture.dart';
 import 'first_checkpoint_test.dart' show course, session, now, Selection;
 
@@ -91,12 +92,72 @@ void main() {
   test('one free slot never schedules an incomplete new pair', () async {
     final h = Harness();
     h.reports.addAll(
-      List.generate(49, (i) => {'operation_id': '$i', 'status': 'succeeded'}),
+      List.generate(49, (i) => {'operation_id': '$i', 'status': 'scheduled'}),
     );
     await h.run();
     expect(h.calls.where((c) => c.$1 == 'schedule'), isEmpty);
     expect(h.logger.events.last.$2!['deferred_capacity'], 2);
   });
+  test(
+    'finished receipts awaiting review never consume alarm capacity',
+    () async {
+      final h = Harness();
+      for (final status in ['succeeded', 'failed', 'cancelled', 'superseded']) {
+        h.reports.addAll(
+          List.generate(
+            30,
+            (i) => {'operation_id': '$status$i', 'status': status},
+          ),
+        );
+      }
+      h.reports.addAll(
+        List.generate(48, (i) => {'operation_id': 'a$i', 'status': 'running'}),
+      );
+      await h.run();
+      expect(h.calls.where((c) => c.$1 == 'schedule'), hasLength(2));
+      expect(h.logger.events.last.$2!['deferred_capacity'], 0);
+    },
+  );
+  test('stored evidence keeps a hard storage bound', () async {
+    final h = Harness();
+    h.reports.addAll(
+      List.generate(199, (i) => {'operation_id': '$i', 'status': 'failed'}),
+    );
+    await h.run();
+    expect(h.calls.where((c) => c.$1 == 'schedule'), isEmpty);
+    expect(h.logger.events.last.$2!['deferred_capacity'], 2);
+  });
+  test(
+    'walking past the 14-day horizon schedules nothing until a later reopen refills',
+    () async {
+      final h = Harness();
+      SessionRecord lesson(String id, int days) {
+        final start = now.add(Duration(days: days));
+        return SessionRecord(
+          id: id,
+          startsAt: start,
+          endsAt: start.add(const Duration(hours: 2)),
+          lessonCount: QuantidadeAulas.two,
+          callCount: NumeroChamadas.one,
+          createdAt: now,
+          updatedAt: now,
+        );
+      }
+
+      final snapshot = AcademicOverviewSnapshot(
+        courses: [course()],
+        sessionsByCourse: {
+          'poo': [lesson('week1', 7), lesson('week3', 20)],
+        },
+      );
+      await h.run(snapshot: snapshot);
+      expect(h.reports.map((r) => r['session_id']).toSet(), {'week1'});
+      h.clock = now.add(const Duration(days: 8));
+      await h.run(snapshot: snapshot);
+      expect(h.reports.map((r) => r['session_id']).toSet(), {'week1', 'week3'});
+      expect(h.reports, hasLength(4));
+    },
+  );
   test(
     'campus change replaces only future alarms with a new revision',
     () async {
@@ -191,7 +252,7 @@ void main() {
     () async {
       final h = Harness();
       h.reports.addAll(
-        List.generate(50, (i) => {'operation_id': '$i', 'status': 'succeeded'}),
+        List.generate(50, (i) => {'operation_id': '$i', 'status': 'scheduled'}),
       );
       await h.run();
       expect(h.reports, hasLength(50));
@@ -205,6 +266,7 @@ void main() {
       expect(warning, hasLength(1));
       expect(warning.single.$2!['deferred_capacity'], 2);
       expect(warning.single.$2!['capacity_limit'], 50);
+      expect(warning.single.$2!['stored_limit'], 200);
       expect(
         h.logger.errors.where(
           (e) =>
@@ -365,11 +427,12 @@ class Harness {
   final reports = <Map<String, Object?>>[];
   String? failAction, failMoment, stopAfter;
   bool active = true;
+  DateTime clock = now;
   late final scheduler = AutomaticCheckpointScheduler(
     permissions: permissions,
     selection: selection,
     logger: logger,
-    now: () => now,
+    now: () => clock,
     isActive: () => active,
     perform: (action, fields) async {
       calls.add((action, fields));
