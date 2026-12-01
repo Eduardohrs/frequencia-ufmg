@@ -25,9 +25,7 @@ class _Client:
         self.result = result
         self.calls: list[tuple[str, str]] = []
 
-    def authorize_mobile_download(
-        self, token: str, *, term: str
-    ) -> MoodleMobileAuthorization:
+    def authorize_mobile_download(self, token: str, *, term: str) -> MoodleMobileAuthorization:
         self.calls.append((token, term))
         if isinstance(self.result, Exception):
             raise self.result
@@ -88,6 +86,10 @@ def test_probe_uses_the_current_semester_and_returns_only_safe_capabilities() ->
         "download_files": True,
         "private_file_access": True,
         "webservice_token_issued": True,
+        "credential_first_seen_at": 1_791_936_000,
+        "credential_age_seconds": 0,
+        "credential_expiry_known": False,
+        "credential_expires_at": None,
     }
     assert client.calls == [("ltpa-secret", "2026-2")]
     assert tokens.saved == [
@@ -104,15 +106,15 @@ def test_probe_uses_the_current_semester_and_returns_only_safe_capabilities() ->
 
 
 def test_probe_reuses_current_term_download_credentials_without_contacting_moodle() -> None:
-    sessions = _Sessions(UFMGSession("ltpa-secret", 1, 99), [])
+    sessions = _Sessions(None, [])
     client = _Client(AssertionError("Moodle must not be contacted"))
     tokens = _Tokens(
         MoodleTokens(
             webservice_token="bbbbbbbbbbbbbbbb",
             private_token="aaaaaaaaaaaaaaaa",
             term="2026-2",
-            created_at=1_790_000_000,
-            expires_at=1_800_000_000,
+            first_seen_at=1_790_000_000,
+            expires_at=None,
         )
     )
 
@@ -127,8 +129,13 @@ def test_probe_reuses_current_term_download_credentials_without_contacting_moodl
         "download_files": True,
         "private_file_access": True,
         "webservice_token_issued": False,
+        "credential_first_seen_at": 1_790_000_000,
+        "credential_age_seconds": 1_936_000,
+        "credential_expiry_known": False,
+        "credential_expires_at": None,
     }
     assert tokens.loaded == [("user-1", 1_791_936_000)]
+    assert sessions.deleted == []
     assert client.calls == []
     assert tokens.saved == []
 

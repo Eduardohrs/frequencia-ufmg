@@ -394,6 +394,10 @@ final class PythonMoodleMobileCapabilities {
     required this.downloadFiles,
     required this.privateFileAccess,
     required this.webserviceTokenIssued,
+    this.credentialFirstSeenAt,
+    this.credentialAgeSeconds,
+    this.credentialExpiryKnown,
+    this.credentialExpiresAt,
   });
 
   final String term;
@@ -401,6 +405,10 @@ final class PythonMoodleMobileCapabilities {
   final bool downloadFiles;
   final bool privateFileAccess;
   final bool webserviceTokenIssued;
+  final int? credentialFirstSeenAt;
+  final int? credentialAgeSeconds;
+  final bool? credentialExpiryKnown;
+  final int? credentialExpiresAt;
 }
 
 final class PythonActivitySyncSummary {
@@ -1090,12 +1098,16 @@ final class PythonUFMGSessionStatus {
     required this.reauthenticationRequired,
     this.createdAt,
     this.expiresAt,
+    this.ageSeconds,
+    this.upstreamExpiryKnown = false,
   });
 
   final bool connected;
   final bool reauthenticationRequired;
   final DateTime? createdAt;
   final DateTime? expiresAt;
+  final int? ageSeconds;
+  final bool upstreamExpiryKnown;
 }
 
 abstract interface class BackendAttendanceEvaluator {
@@ -2318,26 +2330,51 @@ final class PythonBackendTransport
 
   PythonMoodleMobileCapabilities _moodleMobileCapabilities(Object? raw) {
     final value = Map<String, Object?>.from(raw as Map);
-    const keys = {
+    const legacyKeys = {
       'term',
       'direct_download_supported',
       'download_files',
       'private_file_access',
       'webservice_token_issued',
     };
-    if (!_hasExactKeys(value, keys)) throw const FormatException();
+    const lifetimeKeys = {
+      'credential_first_seen_at',
+      'credential_age_seconds',
+      'credential_expiry_known',
+      'credential_expires_at',
+    };
+    final hasLifetime = lifetimeKeys.every(value.containsKey);
+    if (!_hasExactKeys(
+      value,
+      hasLifetime ? {...legacyKeys, ...lifetimeKeys} : legacyKeys,
+    )) {
+      throw const FormatException();
+    }
     final term = value['term'];
     final direct = value['direct_download_supported'];
     final downloads = value['download_files'];
     final privateAccess = value['private_file_access'];
     final issued = value['webservice_token_issued'];
+    final firstSeenAt = hasLifetime ? value['credential_first_seen_at'] : null;
+    final ageSeconds = hasLifetime ? value['credential_age_seconds'] : null;
+    final expiryKnown = hasLifetime ? value['credential_expiry_known'] : null;
+    final expiresAt = hasLifetime ? value['credential_expires_at'] : null;
     if (term is! String ||
         !RegExp(r'^20[2-9][0-9]-[12]$').hasMatch(term) ||
         direct is! bool ||
         downloads is! bool ||
         privateAccess is! bool ||
         issued is! bool ||
-        direct != (downloads && privateAccess)) {
+        direct != (downloads && privateAccess) ||
+        (hasLifetime &&
+            (firstSeenAt is! int ||
+                firstSeenAt < 0 ||
+                ageSeconds is! int ||
+                ageSeconds < 0 ||
+                expiryKnown is! bool ||
+                (expiresAt != null &&
+                    (expiresAt is! int || expiresAt <= firstSeenAt)) ||
+                expiryKnown != (expiresAt is int)))) {
       throw const FormatException();
     }
     return PythonMoodleMobileCapabilities(
@@ -2346,6 +2383,10 @@ final class PythonBackendTransport
       downloadFiles: downloads,
       privateFileAccess: privateAccess,
       webserviceTokenIssued: issued,
+      credentialFirstSeenAt: firstSeenAt is int ? firstSeenAt : null,
+      credentialAgeSeconds: ageSeconds is int ? ageSeconds : null,
+      credentialExpiryKnown: expiryKnown is bool ? expiryKnown : null,
+      credentialExpiresAt: expiresAt is int ? expiresAt : null,
     );
   }
 
@@ -3064,7 +3105,8 @@ final class PythonBackendTransport
       }
       if (status == 'failed') {
         throw PythonBackendException(
-          value['failure_code'] == 'UFMGReauthenticationRequired'
+          value['failure_code'] == 'UFMGReauthenticationRequired' ||
+                  value['error'] == 'ufmg_reauthentication_required'
               ? PythonBackendError.ufmgReauthenticationRequired
               : PythonBackendError.unavailable,
           requestContext:
@@ -3657,29 +3699,50 @@ final class PythonBackendTransport
               : false,
         );
       }
-      final withoutReason = _hasExactKeys(value, const {
+      final legacyWithoutReason = _hasExactKeys(value, const {
         'connected',
         'created_at',
         'expires_at',
       });
-      final withReason = _hasExactKeys(value, const {
+      final legacyWithReason = _hasExactKeys(value, const {
         'connected',
         'created_at',
         'expires_at',
         'reauthentication_required',
       });
-      if (!withoutReason &&
-          (!withReason || value['reauthentication_required'] != false)) {
+      final currentKeys = <String>{
+        'connected',
+        'created_at',
+        'expires_at',
+        'age_seconds',
+        'upstream_expiry_known',
+        'reauthentication_required',
+      };
+      final current = _hasExactKeys(value, currentKeys);
+      if (!legacyWithoutReason &&
+          !legacyWithReason &&
+          (!current || value['reauthentication_required'] != false)) {
         throw const FormatException();
       }
       final createdAt = value['created_at'];
       final expiresAt = value['expires_at'];
+      final ageSeconds = current ? value['age_seconds'] : null;
+      final upstreamExpiryKnown = current
+          ? value['upstream_expiry_known']
+          : false;
       if (createdAt is! int ||
-          expiresAt is! int ||
           createdAt < 0 ||
-          expiresAt <= createdAt) {
+          (current &&
+              expiresAt != null &&
+              (expiresAt is! int || expiresAt <= createdAt)) ||
+          (current && (ageSeconds is! int || ageSeconds < 0)) ||
+          upstreamExpiryKnown is! bool ||
+          (current && upstreamExpiryKnown != (expiresAt is int))) {
         throw const FormatException();
       }
+      final expiresAtDate = current && expiresAt is int
+          ? DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000, isUtc: true)
+          : null;
       return PythonUFMGSessionStatus(
         connected: true,
         reauthenticationRequired: false,
@@ -3687,10 +3750,20 @@ final class PythonBackendTransport
           createdAt * 1000,
           isUtc: true,
         ),
-        expiresAt: DateTime.fromMillisecondsSinceEpoch(
-          expiresAt * 1000,
-          isUtc: true,
-        ),
+        expiresAt: expiresAtDate,
+        ageSeconds: ageSeconds is int
+            ? ageSeconds
+            : DateTime.now()
+                  .toUtc()
+                  .difference(
+                    DateTime.fromMillisecondsSinceEpoch(
+                      createdAt * 1000,
+                      isUtc: true,
+                    ),
+                  )
+                  .inSeconds
+                  .clamp(0, 1 << 31),
+        upstreamExpiryKnown: upstreamExpiryKnown,
       );
     } catch (_) {
       throw const PythonBackendException(PythonBackendError.invalidResponse);

@@ -1,4 +1,4 @@
-"""Read bounded, structured Moodle calendar data through the UFMG SSO session."""
+"""Read bounded, structured Moodle data through SSO or a saved Moodle token."""
 
 import json
 import re
@@ -22,7 +22,8 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from diario_teaching_plan import TeachingPlanParseError, parse_teaching_plan_html
-from moodle_activities import InvalidActivityPage, parse_activity_page, plain_activity_text
+from moodle_activities import plain_activity_text
+from moodle_token_store import MoodleAuthorizationRequired
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired
 
@@ -32,13 +33,15 @@ MAX_EVENTS = 500
 MAX_MONTHS = 12
 MAX_COURSES = 50
 MAX_CANDIDATES = 500
+MOBILE_COURSE_INDEX_PAGE_SIZE = 100
+MOBILE_COURSE_INDEX_MAX_OFFSET = 10_000
+MOBILE_COURSE_INDEX_MAX_PAGES = MOBILE_COURSE_INDEX_MAX_OFFSET // MOBILE_COURSE_INDEX_PAGE_SIZE + 1
 MAX_DIARIO_BYTES = 20 * 1_048_576
 MOODLE_ORIGIN = "https://virtual.ufmg.br"
 # Per-sync in-memory memo bounds.  One client instance serves one authenticated
 # sync request, and every key includes the session-token digest and term, so a
 # cached entry can never leak across users, sessions or terms.
 MAX_DISCOVERY_CACHE_ENTRIES = 4_096
-MAX_ACTIVITY_PAGE_CACHE = 500
 _SESSKEY = re.compile(rb'"sesskey"\s*:\s*"([A-Za-z0-9_-]{8,128})"')
 _MOBILE_TOKEN = re.compile(r"[A-Za-z0-9]{16,256}")
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
@@ -128,11 +131,9 @@ class MoodleStructuredDatesClient:
     # Moodle's authenticated ``core_course_get_contents`` export is the
     # authoritative course-wide activity payload we can read in one request.
     # It includes the activity description, dates and module files.  It does
-    # not include the current student's submission state, so that field is
-    # deliberately persisted as ``unknown`` until an explicit activity detail
-    # read is requested.  Submission state is read through the assignment
-    # submissions service when the module response omits it, so a missing
-    # optional description or attachment never forces an HTML crawl.
+    # not include the current student's submission state; that field is read
+    # through ``mod_assign_get_submission_status``.  Activity snapshots use
+    # structured web services only and never crawl activity HTML pages.
     bulk_activity_details_complete = True
 
     def __init__(
@@ -175,7 +176,6 @@ class MoodleStructuredDatesClient:
         self._discovery_lock = Lock()
         self._enrolled_cache: dict[tuple[bytes, str], list[dict[str, object]]] = {}
         self._state_cache: dict[tuple[bytes, str, int], dict[str, list[dict[str, object]]]] = {}
-        self._activity_page_cache: dict[tuple[bytes, str, int, str], dict[str, object]] = {}
         self._diario_url_lock = Lock()
         self._diario_url_cache: dict[tuple[bytes, str], dict[int, str]] = {}
 
@@ -253,6 +253,71 @@ class MoodleStructuredDatesClient:
                 events[event["source_id"]] = event
         return sorted(events.values(), key=lambda item: (item["due_at"], item["source_id"]))
 
+    def fetch_with_webservice_token(
+        self,
+        webservice_token: str,
+        *,
+        term: str,
+        months: list[tuple[int, int]],
+    ) -> list[dict[str, str]]:
+        """Read the same calendar window through the saved Moodle token."""
+        _validate_mobile_service_token(webservice_token)
+        _validate_calendar_months(months)
+        results: dict[str, dict[str, str]] = {}
+
+        def fetch_month(year: int, month: int) -> list[dict[str, str]]:
+            value, payload = self._webservice_json(
+                webservice_token,
+                term=term,
+                function="core_calendar_get_calendar_monthly_view",
+                args={
+                    "year": year,
+                    "month": month,
+                    "courseid": 1,
+                    "categoryid": 0,
+                    "includenavigation": 0,
+                    "mini": 0,
+                    "day": 1,
+                },
+            )
+            if not isinstance(value, dict):
+                raise InvalidMoodleResponse("calendar_mobile_shape")
+            wrapped = json.dumps([{"error": False, "data": value}], separators=(",", ":")).encode()
+            return timed_stage(
+                "moodle_mobile_calendar_parse",
+                lambda: _parse_calendar(wrapped, 1),
+                telemetry=self._telemetry,
+                fields={
+                    "term": term,
+                    "month": [year, month],
+                    "response_bytes": len(payload),
+                    "consumer": "academic_dates_and_agenda",
+                },
+            )
+
+        worker_count = min(self._calendar_workers, len(months))
+        with ThreadPoolExecutor(
+            max_workers=worker_count, thread_name_prefix="moodle-mobile-calendar"
+        ) as pool:
+            futures = [pool.submit(fetch_month, year, month) for year, month in months]
+            for parsed in [future.result() for future in futures]:
+                for event in parsed:
+                    previous = results.get(event["source_id"])
+                    if previous is not None and previous != event:
+                        raise InvalidMoodleResponse("calendar_event_conflict")
+                    results[event["source_id"]] = event
+        _emit(
+            self._telemetry,
+            "moodle_mobile_calendar_completed",
+            {
+                "term": term,
+                "month_count": len(months),
+                "event_count": len(results),
+                "consumer": "academic_dates_and_agenda",
+            },
+        )
+        return sorted(results.values(), key=lambda item: (item["due_at"], item["source_id"]))
+
     def discover(
         self,
         token: str,
@@ -286,6 +351,7 @@ class MoodleStructuredDatesClient:
                     "moodle_course_id": str(canonical[0]["id"]),
                     "status": "empty",
                     "candidates": [],
+                    "activity_candidates": [],
                 }
                 matched.append((code, canonical[0], "canonical"))
                 matched.extend(
@@ -361,6 +427,201 @@ class MoodleStructuredDatesClient:
             course_codes=course_codes,
             include_activities=True,
         )
+
+    def discover_with_webservice_token(
+        self,
+        webservice_token: str,
+        *,
+        term: str,
+        course_codes: list[str],
+    ) -> list[dict[str, object]]:
+        """Discover the same material/activity indexes without a UFMG SSO session."""
+        _validate_mobile_service_token(webservice_token)
+        codes = _validate_course_codes(webservice_token, course_codes)
+        courses_by_id: dict[int, dict[str, object]] = {}
+        offset = 0
+        page_count = 0
+        response_bytes = 0
+        while True:
+            if page_count >= MOBILE_COURSE_INDEX_MAX_PAGES:
+                raise InvalidMoodleResponse("mobile_course_index_page_limit")
+            enrolled, payload = self._webservice_json(
+                webservice_token,
+                term=term,
+                function="core_course_get_enrolled_courses_by_timeline_classification",
+                args={
+                    "classification": "all",
+                    "limit": MOBILE_COURSE_INDEX_PAGE_SIZE,
+                    "offset": offset,
+                    "sort": "fullname ASC",
+                },
+            )
+            page_courses, next_offset = _parse_webservice_course_index(
+                enrolled,
+                offset=offset,
+                limit=MOBILE_COURSE_INDEX_PAGE_SIZE,
+            )
+            page_count += 1
+            response_bytes += len(payload)
+            for course in page_courses:
+                course_id = cast(int, course["id"])
+                previous = courses_by_id.get(course_id)
+                if previous is not None and previous != course:
+                    raise InvalidMoodleResponse("mobile_course_index_conflict")
+                courses_by_id[course_id] = course
+            # Moodle's nextoffset is offset + processed courses, even on its
+            # final nonempty page. A short page proves Moodle exhausted the
+            # course list; a full page must advance and is fetched again.
+            if len(page_courses) < MOBILE_COURSE_INDEX_PAGE_SIZE:
+                break
+            offset = next_offset
+        courses = [courses_by_id[course_id] for course_id in sorted(courses_by_id)]
+        _emit(
+            self._telemetry,
+            "moodle_mobile_course_index",
+            {
+                "term": term,
+                "response_bytes": response_bytes,
+                "page_count": page_count,
+                "enrolled_count": len(courses),
+                "requested_course_count": len(codes),
+                "consumer": "course_linking_and_material_catalog",
+            },
+        )
+        matched: list[tuple[str, dict[str, object], str]] = []
+        results: dict[str, dict[str, object]] = {}
+        for code in codes:
+            matches = [course for course in courses if _course_matches(code, course)]
+            canonical = [course for course in matches if not _is_metaturma(course)]
+            if len(canonical) == 1:
+                results[code] = {
+                    "course_code": code,
+                    "moodle_course_id": str(canonical[0]["id"]),
+                    "status": "empty",
+                    "candidates": [],
+                }
+                matched.append((code, canonical[0], "canonical"))
+                matched.extend(
+                    (code, course, "metaturma") for course in matches if _is_metaturma(course)
+                )
+            else:
+                results[code] = {
+                    "course_code": code,
+                    "moodle_course_id": None,
+                    "status": "ambiguous" if matches else "unmatched",
+                    "candidates": [],
+                }
+
+        unique_courses = {int(str(course["id"])): course for _, course, _ in matched}
+        states: dict[int, dict[str, list[dict[str, object]]]] = {}
+
+        def fetch_state(course_id: int) -> tuple[int, dict[str, list[dict[str, object]]], int]:
+            value, body = self._webservice_json(
+                webservice_token,
+                term=term,
+                function="core_course_get_contents",
+                args={"courseid": course_id},
+            )
+            if not isinstance(value, list):
+                raise InvalidMoodleResponse("course_contents_shape")
+            state = timed_stage(
+                "moodle_mobile_course_contents_parse",
+                lambda: _parse_course_contents_candidates(value, root=_moodle_root(term)),
+                telemetry=self._telemetry,
+                fields={
+                    "term": term,
+                    "moodle_course_id": course_id,
+                    "response_bytes": len(body),
+                    "consumer": "material_catalog_and_activity_index",
+                },
+            )
+            return course_id, state, len(body)
+
+        response_bytes = 0
+        if unique_courses:
+            worker_count = min(6, len(unique_courses))
+            with ThreadPoolExecutor(
+                max_workers=worker_count, thread_name_prefix="moodle-mobile-contents"
+            ) as pool:
+                futures = [
+                    pool.submit(fetch_state, course_id) for course_id in sorted(unique_courses)
+                ]
+                for course_id, state, size in [future.result() for future in futures]:
+                    states[course_id] = state
+                    response_bytes += size
+
+        candidate_total = 0
+        for code, course, origin in matched:
+            results[code].setdefault("activity_candidates", [])
+            state = states[int(str(course["id"]))]
+            for view in ("materials", "activities"):
+                for candidate in state[view]:
+                    entry = candidate | {"origin": origin, "moodle_course_id": str(course["id"])}
+                    target = "candidates" if view == "materials" else "activity_candidates"
+                    existing = cast(list[dict[str, object]], results[code].setdefault(target, []))
+                    existing.append(entry)
+                    if view == "materials":
+                        candidate_total += 1
+                        if candidate_total > MAX_CANDIDATES:
+                            raise InvalidMoodleResponse("candidate_limit")
+            results[code]["status"] = "found" if results[code]["candidates"] else "empty"
+
+        _emit(
+            self._telemetry,
+            "moodle_mobile_course_contents_completed",
+            {
+                "term": term,
+                "course_count": len(unique_courses),
+                "response_bytes": response_bytes,
+                "material_candidate_count": candidate_total,
+                "activity_candidate_count": sum(
+                    len(cast(list[object], value.get("activity_candidates", [])))
+                    for value in results.values()
+                ),
+                "consumer": "material_catalog_and_activity_index",
+            },
+        )
+        return [results[code] for code in codes]
+
+    def _webservice_json(
+        self,
+        webservice_token: str,
+        *,
+        term: str,
+        function: str,
+        args: dict[str, object],
+    ) -> tuple[object, bytes]:
+        _validate_mobile_service_token(webservice_token)
+        path = f"{_moodle_root(term)}/webservice/rest/server.php"
+        parameters: dict[str, object] = {
+            "moodlewsrestformat": "json",
+            "wsfunction": function,
+            "wstoken": webservice_token,
+        }
+        parameters.update(args)
+        payload, final_url, content_type = self._open(
+            Request(
+                f"{MOODLE_ORIGIN}{path}",
+                data=urlencode(parameters, doseq=True).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+        )
+        _require_json_endpoint(final_url, content_type, path)
+        try:
+            value = json.loads(payload)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise InvalidMoodleResponse("moodle_webservice_json") from None
+        if isinstance(value, dict) and "exception" in value:
+            errorcode = value.get("errorcode")
+            if isinstance(errorcode, str) and errorcode in {"invalidtoken", "invalidtoken2"}:
+                raise MoodleAuthorizationRequired("Moodle authorization required")
+            reason = errorcode if isinstance(errorcode, str) else "moodle_webservice_error"
+            raise InvalidMoodleResponse(reason)
+        return value, payload
 
     def _enrolled_courses(
         self,
@@ -468,7 +729,6 @@ class MoodleStructuredDatesClient:
         with self._discovery_lock:
             self._enrolled_cache.clear()
             self._state_cache.clear()
-            self._activity_page_cache.clear()
 
     def list_activities(
         self, token: str, *, term: str, course_id: int, course_code: str | None = None
@@ -545,6 +805,45 @@ class MoodleStructuredDatesClient:
             },
         )
 
+    def activity_updates_since_with_webservice_token(
+        self,
+        *,
+        webservice_token: str,
+        term: str,
+        course_id: int,
+        since: int,
+    ) -> set[int]:
+        """Same change detector through the mobile web service, without the LTPA.
+
+        Live UFMG evidence (2026-12-01): ``core_course_get_updates_since`` is
+        allowed for the ``moodle_mobile_app`` token and returns the same
+        ``instances`` list the AJAX service returns, so syncs no longer need a
+        Shibboleth/SAML Moodle web session for change detection.
+        """
+
+        if type(course_id) is not int or not 1 <= course_id <= 2_147_483_647:
+            raise InvalidMoodleResponse("activity_updates_course_id")
+        if type(since) is not int or since < 0:
+            raise InvalidMoodleResponse("activity_updates_since")
+        value, payload = self._webservice_json(
+            webservice_token,
+            term=term,
+            function="core_course_get_updates_since",
+            args={"courseid": course_id, "since": since},
+        )
+        return timed_stage(
+            "moodle_activity_updates_parse",
+            lambda: _parse_activity_update_data(value),
+            telemetry=self._telemetry,
+            fields={
+                "term": term,
+                "moodle_course_id": course_id,
+                "response_bytes": len(payload),
+                "consumer": "activity_snapshot_change_detection",
+                "credential": "moodle_webservice_token",
+            },
+        )
+
     def fetch_course_activity_bulk(
         self,
         *,
@@ -555,11 +854,9 @@ class MoodleStructuredDatesClient:
     ) -> dict[str, dict[str, object]]:
         """Read all visible assignment/quiz details in one Moodle request.
 
-        ``core_course_get_contents`` already returns every visible module,
-        descriptions, activity dates and module files.  The old implementation
-        requested one HTML page per assignment; this method keeps the same
-        persisted shape while replacing that N+1 network pattern with one
-        course-level REST call.
+        ``core_course_get_contents`` returns visible modules, descriptions,
+        activity dates and module files. The normalized result is reused by
+        the app's activity snapshot without fetching individual activity pages.
         """
 
         _validate_mobile_tokens(webservice_token, private_token, course_id)
@@ -598,9 +895,322 @@ class MoodleStructuredDatesClient:
             },
         )
 
-    def fetch_diario_url_targets(
-        self, *, webservice_token: str, term: str
-    ) -> dict[int, str]:
+    def probe_mobile_read_functions(
+        self,
+        *,
+        webservice_token: str,
+        term: str,
+        now: int,
+    ) -> dict[str, object]:
+        """Check which read APIs the saved Moodle mobile service actually allows.
+
+        The probe deliberately returns counts and stable error codes only. It
+        never returns course names, event titles, user details, or credentials.
+        """
+
+        _validate_token(webservice_token)
+        root = _moodle_root(term)
+        path = f"{root}/webservice/rest/server.php"
+
+        def call(function: str, args: dict[str, object]) -> tuple[object | None, dict[str, object]]:
+            started = perf_counter()
+            form: dict[str, object] = {
+                "moodlewsrestformat": "json",
+                "wsfunction": function,
+                "wstoken": webservice_token,
+            }
+            form.update(args)
+            try:
+                body, final_url, content_type = self._open(
+                    Request(
+                        f"{MOODLE_ORIGIN}{path}",
+                        data=urlencode(form, doseq=True).encode(),
+                        headers={
+                            "Content-Type": "application/x-www-form-urlencoded",
+                            "Accept": "application/json",
+                        },
+                        method="POST",
+                    )
+                )
+                _require_json_endpoint(final_url, content_type, path)
+            except MoodleUnavailable as error:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "timeout" if error.timed_out else "upstream_unavailable",
+                    "upstream_status": error.upstream_status,
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
+            except MoodleAuthorizationRequired:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "invalidtoken",
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
+            except InvalidMoodleResponse as error:
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": error.reason,
+                    "duration_ms": round((perf_counter() - started) * 1000),
+                }
+            duration_ms = round((perf_counter() - started) * 1000)
+            try:
+                value = json.loads(body)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": "invalid_json",
+                    "duration_ms": duration_ms,
+                    "response_bytes": len(body),
+                }
+            if isinstance(value, dict) and "exception" in value:
+                errorcode = value.get("errorcode")
+                return None, {
+                    "function": function,
+                    "ok": False,
+                    "reason": errorcode if isinstance(errorcode, str) else "moodle_exception",
+                    "duration_ms": duration_ms,
+                    "response_bytes": len(body),
+                }
+            return value, {
+                "function": function,
+                "ok": True,
+                "duration_ms": duration_ms,
+                "response_bytes": len(body),
+            }
+
+        site_info, site_result = call("core_webservice_get_site_info", {})
+        results: dict[str, object] = {"site_info": site_result}
+        if not isinstance(site_info, dict) or not site_result["ok"]:
+            return results
+        user_id = site_info.get("userid")
+        if type(user_id) is not int or user_id < 1:
+            results["site_info"] = {**site_result, "ok": False, "reason": "missing_user_id"}
+            return results
+
+        courses, courses_result = call(
+            "core_enrol_get_users_courses",
+            {"userid": user_id, "returnusercount": 0},
+        )
+        if isinstance(courses, list):
+            courses_result["course_count"] = len(courses)
+        results["enrolled_courses"] = courses_result
+
+        sync_course_response, sync_courses_result = call(
+            "core_course_get_enrolled_courses_by_timeline_classification",
+            {
+                "classification": "all",
+                "limit": 100,
+                "offset": 0,
+                "sort": "fullname ASC",
+            },
+        )
+        sync_courses = (
+            sync_course_response.get("courses") if isinstance(sync_course_response, dict) else None
+        )
+        if isinstance(sync_courses, list):
+            sync_courses_result["course_count"] = len(sync_courses)
+        elif sync_courses_result["ok"]:
+            sync_courses_result["ok"] = False
+            sync_courses_result["reason"] = "unexpected_response_shape"
+        results["sync_course_list"] = sync_courses_result
+
+        candidate_courses = sync_courses if isinstance(sync_courses, list) else courses
+
+        sample_course_id = (
+            next(
+                (
+                    course.get("id")
+                    for course in candidate_courses or []
+                    if isinstance(course, dict)
+                    and type(course.get("id")) is int
+                    and course["id"] > 1
+                ),
+                None,
+            )
+            if isinstance(candidate_courses, list)
+            else None
+        )
+        if sample_course_id is not None:
+            course_state, course_state_result = call(
+                "core_courseformat_get_state",
+                {"courseid": sample_course_id},
+            )
+            if isinstance(course_state, dict):
+                state_sections = course_state.get("sections")
+                if isinstance(state_sections, list):
+                    course_state_result["section_count"] = len(state_sections)
+            results["course_state"] = course_state_result
+
+            contents, contents_result = call(
+                "core_course_get_contents",
+                {"courseid": sample_course_id},
+            )
+            if isinstance(contents, list):
+                contents_result["section_count"] = len(contents)
+                contents_result["module_count"] = sum(
+                    len(section["modules"])
+                    for section in contents
+                    if isinstance(section, dict) and isinstance(section.get("modules"), list)
+                )
+            results["course_contents"] = contents_result
+
+            updates, updates_result = call(
+                "core_course_get_updates_since",
+                {"courseid": sample_course_id, "since": 0},
+            )
+            if isinstance(updates, dict):
+                instances = updates.get("instances")
+                updates_result["changed_module_count"] = (
+                    len(
+                        {
+                            item.get("id")
+                            for item in instances
+                            if isinstance(item, dict)
+                            and type(item.get("id")) is int
+                            and item["id"] > 0
+                            and isinstance(item.get("updates"), list)
+                            and item["updates"]
+                        }
+                    )
+                    if isinstance(instances, list)
+                    else 0
+                )
+            results["course_updates"] = updates_result
+
+            course_ids = {"courseids[0]": sample_course_id}
+            urls, urls_result = call("mod_url_get_urls_by_courses", course_ids)
+            if isinstance(urls, dict) and isinstance(urls.get("urls"), list):
+                urls_result["url_count"] = len(urls["urls"])
+            results["url_activities"] = urls_result
+
+            assignments, assignments_result = call("mod_assign_get_assignments", course_ids)
+            assignment_courses = (
+                assignments.get("courses") if isinstance(assignments, dict) else None
+            )
+            assignment_items = (
+                [
+                    assignment
+                    for course in assignment_courses
+                    if isinstance(course, dict) and isinstance(course.get("assignments"), list)
+                    for assignment in course["assignments"]
+                    if isinstance(assignment, dict)
+                ]
+                if isinstance(assignment_courses, list)
+                else []
+            )
+            assignments_result["assignment_count"] = len(assignment_items)
+            results["assignments"] = assignments_result
+
+            assignment_id = next(
+                (
+                    assignment.get("id")
+                    for assignment in assignment_items
+                    if type(assignment.get("id")) is int and assignment["id"] > 0
+                ),
+                None,
+            )
+            if assignment_id is not None:
+                _, submission_result = call(
+                    "mod_assign_get_submission_status",
+                    {"assignid": assignment_id},
+                )
+                results["assignment_submission"] = submission_result
+            else:
+                results["assignment_submission"] = {
+                    "function": "mod_assign_get_submission_status",
+                    "ok": False,
+                    "reason": "no_assignment_in_sample_course",
+                }
+
+            quizzes, quizzes_result = call("mod_quiz_get_quizzes_by_courses", course_ids)
+            if isinstance(quizzes, dict) and isinstance(quizzes.get("quizzes"), list):
+                quizzes_result["quiz_count"] = len(quizzes["quizzes"])
+            results["quizzes"] = quizzes_result
+        else:
+            results["course_state"] = {
+                "function": "core_courseformat_get_state",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["course_contents"] = {
+                "function": "core_course_get_contents",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["course_updates"] = {
+                "function": "core_course_get_updates_since",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["url_activities"] = {
+                "function": "mod_url_get_urls_by_courses",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["assignments"] = {
+                "function": "mod_assign_get_assignments",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["assignment_submission"] = {
+                "function": "mod_assign_get_submission_status",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+            results["quizzes"] = {
+                "function": "mod_quiz_get_quizzes_by_courses",
+                "ok": False,
+                "reason": "no_enrolled_course_to_probe",
+            }
+
+        events, events_result = call(
+            "core_calendar_get_calendar_action_events_by_timesort",
+            {
+                "timesortfrom": now - 30 * 24 * 60 * 60,
+                "timesortto": now + 90 * 24 * 60 * 60,
+                "limitnum": 50,
+                "limittononsuspendedevents": 1,
+            },
+        )
+        if isinstance(events, dict) and isinstance(events.get("events"), list):
+            events_result["event_count"] = len(events["events"])
+        results["calendar_action_events"] = events_result
+
+        events_for_user, events_for_user_result = call(
+            "core_calendar_get_calendar_action_events_by_timesort",
+            {
+                "timesortfrom": now - 30 * 24 * 60 * 60,
+                "timesortto": now + 90 * 24 * 60 * 60,
+                "limitnum": 50,
+                "limittononsuspendedevents": 1,
+                "userid": user_id,
+            },
+        )
+        if isinstance(events_for_user, dict) and isinstance(events_for_user.get("events"), list):
+            events_for_user_result["event_count"] = len(events_for_user["events"])
+        results["calendar_action_events_explicit_user"] = events_for_user_result
+
+        current = datetime.fromtimestamp(now, UTC)
+        _, monthly_result = call(
+            "core_calendar_get_calendar_monthly_view",
+            {
+                "year": current.year,
+                "month": current.month,
+                "courseid": 1,
+                "categoryid": 0,
+                "includenavigation": 0,
+                "mini": 0,
+                "day": 1,
+            },
+        )
+        results["calendar_monthly_view"] = monthly_result
+        return results
+
+    def fetch_diario_url_targets(self, *, webservice_token: str, term: str) -> dict[int, str]:
         """Get visible Diário report links in one Moodle request, memoized per sync."""
 
         _validate_mobile_service_token(webservice_token)
@@ -687,8 +1297,8 @@ class MoodleStructuredDatesClient:
         ``core_course_get_contents`` is a useful index, but UFMG's response
         omits the description/attachment fields for some modules.  Moodle's
         type-specific mobile functions expose those fields in one course
-        response, avoiding one HTML request per activity.  If the installation
-        does not expose a function, callers retain the existing HTML fallback.
+        response. If the endpoint is unavailable or malformed, the course
+        snapshot fails and the previously stored snapshot is preserved.
         """
 
         _validate_mobile_tokens(webservice_token, private_token, course_id)
@@ -786,9 +1396,9 @@ class MoodleStructuredDatesClient:
         normal student account.  ``mod_assign_get_submission_status`` is the
         official student-facing endpoint.  Moodle accepts one assignment id
         per call, so we issue those bounded calls concurrently and keep the
-        result shape compatible with the former bulk helper.  Failed individual
-        calls are exposed in an internal metadata key; successful assignments
-        can still skip HTML while only failed ones use the existing fallback.
+        result shape compatible with the former bulk helper. Failed individual
+        calls are exposed in an internal metadata key and remain visible as
+        unavailable submission state; no HTML request is attempted.
         """
 
         _validate_mobile_service_token(webservice_token)
@@ -846,6 +1456,10 @@ class MoodleStructuredDatesClient:
             for assignment_id, future in zip(unique_ids, futures, strict=True):
                 try:
                     key, detail = future.result()
+                except MoodleAuthorizationRequired:
+                    # A confirmed token rejection invalidates the whole read
+                    # batch; let the request-scoped client refresh and retry it.
+                    raise
                 except Exception as error:
                     failed_ids.append(assignment_id)
                     _emit(
@@ -878,84 +1492,6 @@ class MoodleStructuredDatesClient:
             },
         )
         return statuses
-
-    def fetch_activity(
-        self, token: str, *, term: str, source_id: int, kind: str
-    ) -> dict[str, object]:
-        if (
-            type(source_id) is not int
-            or not 1 <= source_id <= 2_147_483_647
-            or kind not in {"assign", "quiz"}
-        ):
-            raise InvalidMoodleResponse("activity_source_id")
-        _validate_token(token)
-        digest = _token_digest(token)
-        page_key = (digest, term, source_id, kind)
-        with self._discovery_lock:
-            cached_page = self._activity_page_cache.get(page_key)
-        if cached_page is not None:
-            # The same activity can be indexed by both the canonical course and a
-            # metaturma; one bounded HTML page per (term, source_id, kind) is enough.
-            _emit(
-                self._telemetry,
-                "moodle_activity_page_cache",
-                {"term": term, "source_id": source_id, "kind": kind, "outcome": "hit"},
-            )
-            return dict(cached_page)
-        root, _, _ = self._connect(token, term)
-        path = f"{root}/mod/{kind}/view.php"
-        payload, final_url, content_type = self._open(
-            Request(f"{MOODLE_ORIGIN}{path}?id={source_id}", headers={"Accept": "text/html"})
-        )
-        parsed = urlsplit(final_url)
-        if parsed.hostname == "sistemas.ufmg.br" or "/login/" in parsed.path:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
-        if (
-            parsed.scheme != "https"
-            or parsed.netloc != "virtual.ufmg.br"
-            or parsed.path != path
-            or parse_qs(parsed.query).get("id") != [str(source_id)]
-            or content_type != "text/html"
-        ):
-            raise InvalidMoodleResponse("activity_page_endpoint")
-        try:
-            detail = parse_activity_page(payload, term=term, kind=kind)
-        except InvalidActivityPage as error:
-            raise InvalidMoodleResponse(
-                error.reason,
-                details={"response_status": 200, "response_bytes": len(payload)},
-            ) from None
-        # Keep response-quality evidence with the in-memory detail only.  The
-        # snapshot service strips these private fields before persistence, but
-        # can use them to distinguish a valid page with no optional content
-        # from a failed or incomplete HTML fallback.
-        description = detail.get("description")
-        attachments = detail.get("attachments")
-        description_chars = len(description.strip()) if isinstance(description, str) else 0
-        attachment_count = len(attachments) if isinstance(attachments, list) else 0
-        empty_fields = []
-        if description_chars == 0:
-            empty_fields.append("description")
-        if attachment_count == 0:
-            empty_fields.append("attachments")
-        detail = {
-            **detail,
-            "_html_response_status": 200,
-            "_html_response_bytes": len(payload),
-            "_html_description_chars": description_chars,
-            "_html_attachment_count": attachment_count,
-            "_html_empty_fields": empty_fields,
-        }
-        with self._discovery_lock:
-            if len(self._activity_page_cache) < MAX_ACTIVITY_PAGE_CACHE:
-                # Store a copy: the caller owns the returned dict and may mutate it.
-                self._activity_page_cache[page_key] = dict(detail)
-        _emit(
-            self._telemetry,
-            "moodle_activity_page_cache",
-            {"term": term, "source_id": source_id, "kind": kind, "outcome": "miss"},
-        )
-        return detail
 
     def authorize_mobile_download(
         self,
@@ -1202,9 +1738,7 @@ class MoodleStructuredDatesClient:
         document_format = _require_diario_document(final_url, content_type, body)
         return delivery, body, document_format
 
-    def _open_diario_report(
-        self, request: Request, *, limit: int
-    ) -> tuple[bytes, str, str]:
+    def _open_diario_report(self, request: Request, *, limit: int) -> tuple[bytes, str, str]:
         """Retry a transient 5xx once for the idempotent Jasper GET only."""
 
         parsed = urlsplit(request.full_url)
@@ -1474,6 +2008,10 @@ class MoodleStructuredDatesClient:
                 reason = "response_oversized"
                 outcome = "response_oversized"
                 raise InvalidMoodleResponse("response_oversized")
+            if _is_moodle_webservice_request(request) and _has_invalid_webservice_token(body):
+                reason = "confirmed_invalid_token"
+                outcome = "authorization_rejected"
+                raise MoodleAuthorizationRequired("Moodle authorization required")
             outcome = "succeeded"
             return body, url, content_type
         finally:
@@ -1506,6 +2044,28 @@ class MoodleStructuredDatesClient:
 
 def _request_size(data: object) -> int:
     return len(data) if isinstance(data, (bytes, bytearray)) else 0
+
+
+def _is_moodle_webservice_request(request: Request) -> bool:
+    parsed = urlsplit(request.full_url)
+    is_rest_endpoint = parsed.path.endswith("/webservice/rest/server.php")
+    if parsed.hostname != "virtual.ufmg.br" or not is_rest_endpoint:
+        return False
+    body = request.data if isinstance(request.data, (bytes, bytearray)) else b""
+    fields = parse_qs(body.decode("ascii", errors="ignore"))
+    return bool(fields.get("wstoken") and fields.get("wsfunction"))
+
+
+def _has_invalid_webservice_token(payload: bytes) -> bool:
+    try:
+        response = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(response, dict)
+        and "exception" in response
+        and response.get("errorcode") in {"invalidtoken", "invalidtoken2"}
+    )
 
 
 def _request_operation(request: Request) -> str:
@@ -1738,6 +2298,10 @@ def _validate_token(token: str) -> None:
 
 def _validate_inputs(token: str, months: list[tuple[int, int]]) -> None:
     _validate_token(token)
+    _validate_calendar_months(months)
+
+
+def _validate_calendar_months(months: list[tuple[int, int]]) -> None:
     if (
         not months
         or len(months) > MAX_MONTHS
@@ -1825,6 +2389,47 @@ def _parse_course_list(payload: bytes) -> list[dict[str, object]]:
         reason = str(error) if error.args else "course_list_shape"
         raise InvalidMoodleResponse(reason) from None
     return [courses[course_id] for course_id in sorted(courses)]
+
+
+def _parse_webservice_course_index(
+    value: object, *, offset: int = 0, limit: int = MOBILE_COURSE_INDEX_PAGE_SIZE
+) -> tuple[list[dict[str, object]], int]:
+    """Normalize one Moodle token course-index page and return its next offset."""
+    if not isinstance(value, dict):
+        raise InvalidMoodleResponse("mobile_course_index_shape")
+    raw_courses = value.get("courses")
+    next_offset = value.get("nextoffset")
+    if (
+        not isinstance(raw_courses, list)
+        or not 1 <= limit <= MOBILE_COURSE_INDEX_PAGE_SIZE
+        or len(raw_courses) > limit
+        or type(next_offset) is not int
+        or not 0 <= offset <= MOBILE_COURSE_INDEX_MAX_OFFSET
+        or not offset <= next_offset <= MOBILE_COURSE_INDEX_MAX_OFFSET
+    ):
+        raise InvalidMoodleResponse("mobile_course_index_fields")
+    if len(raw_courses) == limit and next_offset <= offset:
+        raise InvalidMoodleResponse("mobile_course_index_truncated")
+    courses: dict[int, dict[str, object]] = {}
+    for raw in raw_courses:
+        if not isinstance(raw, dict):
+            raise InvalidMoodleResponse("mobile_course_index_item")
+        course_id = raw.get("id")
+        shortname = raw.get("shortname")
+        fullname = raw.get("fullname")
+        if (
+            type(course_id) is not int
+            or course_id < 1
+            or not _valid_text(shortname, 160)
+            or not _valid_text(fullname, 240)
+        ):
+            raise InvalidMoodleResponse("mobile_course_index_course")
+        course = {"id": course_id, "shortname": shortname, "fullname": fullname}
+        previous = courses.get(course_id)
+        if previous is not None and previous != course:
+            raise InvalidMoodleResponse("mobile_course_index_conflict")
+        courses[course_id] = course
+    return [courses[course_id] for course_id in sorted(courses)], next_offset
 
 
 def _course_matches(code: str, course: dict[str, object]) -> bool:
@@ -1988,33 +2593,52 @@ def _parse_activity_updates(payload: bytes) -> set[int]:
                 raw_data = json.loads(raw_data)
             except json.JSONDecodeError:
                 raise ValueError("activity_updates_inner_json") from None
-        if not isinstance(raw_data, dict):
-            raise ValueError("activity_updates_data")
-        if "instances" not in raw_data:
-            raise ValueError("activity_updates_instances")
-        raw_instances = raw_data["instances"]
-        if not isinstance(raw_instances, list) or len(raw_instances) > 500:
-            raise ValueError("activity_updates_instances")
-        changed: set[int] = set()
-        for raw_instance in raw_instances:
-            if not isinstance(raw_instance, dict):
-                raise ValueError("activity_updates_instance")
-            raw_id = raw_instance.get("id")
-            if type(raw_id) is not int or not 1 <= raw_id <= 2_147_483_647:
-                raise ValueError("activity_updates_instance_id")
-            updates = raw_instance.get("updates", [])
-            if not isinstance(updates, list) or len(updates) > 100:
-                raise ValueError("activity_updates_list")
-            if updates:
-                changed.add(raw_id)
-        return changed
+        return _changed_instances(raw_data)
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-        reason = (
-            str(error)
-            if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
-            else "activity_updates_shape"
-        )
-        raise InvalidMoodleResponse(reason) from None
+        raise _activity_updates_error(error) from None
+
+
+def _parse_activity_update_data(raw_data: object) -> set[int]:
+    """Parse ``core_course_get_updates_since`` from the REST web service."""
+
+    try:
+        return _changed_instances(raw_data)
+    except (KeyError, TypeError, ValueError) as error:
+        raise _activity_updates_error(error) from None
+
+
+def _activity_updates_error(error: Exception) -> InvalidMoodleResponse:
+    reason = (
+        str(error)
+        if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
+        else "activity_updates_shape"
+    )
+    return InvalidMoodleResponse(reason)
+
+
+def _changed_instances(raw_data: object) -> set[int]:
+    """Return changed course-module ids from one updates-since payload."""
+
+    if not isinstance(raw_data, dict):
+        raise ValueError("activity_updates_data")
+    if "instances" not in raw_data:
+        raise ValueError("activity_updates_instances")
+    raw_instances = raw_data["instances"]
+    if not isinstance(raw_instances, list) or len(raw_instances) > 500:
+        raise ValueError("activity_updates_instances")
+    changed: set[int] = set()
+    for raw_instance in raw_instances:
+        if not isinstance(raw_instance, dict):
+            raise ValueError("activity_updates_instance")
+        raw_id = raw_instance.get("id")
+        if type(raw_id) is not int or not 1 <= raw_id <= 2_147_483_647:
+            raise ValueError("activity_updates_instance_id")
+        updates = raw_instance.get("updates", [])
+        if not isinstance(updates, list) or len(updates) > 100:
+            raise ValueError("activity_updates_list")
+        if updates:
+            changed.add(raw_id)
+    return changed
 
 
 def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, dict[str, object]]:
@@ -2052,10 +2676,9 @@ def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, d
                 candidate: dict[str, object] = {
                     "description": plain_activity_text(module.get("description")),
                     # Moodle's course-wide export may omit fields that the
-                    # activity page still exposes.  Keep these provenance
-                    # flags internal so the caller can decide when to use the
-                    # precise HTML fallback without persisting them in the
-                    # user-facing snapshot.
+                    # module endpoint may expose more completely. Keep the
+                    # provenance flags internal so the caller can detect an
+                    # incomplete structured response without persisting them.
                     "_bulk_description_present": "description" in module,
                     "_bulk_attachments_present": "contents" in module,
                     "dates_text": dates["text"],
@@ -2064,8 +2687,7 @@ def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, d
                     "submission_text": "",
                     # The course-wide service has no student-specific
                     # submission status.  The snapshot stage enriches this
-                    # with Moodle's student-facing status endpoint before it
-                    # decides whether an HTML fallback is necessary.
+                    # with Moodle's student-facing status endpoint.
                     "_bulk_submission_complete": False,
                     "attachments": attachments,
                 }
@@ -2080,6 +2702,83 @@ def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, d
             str(error)
             if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
             else "course_contents_shape"
+        )
+        raise InvalidMoodleResponse(reason) from None
+
+
+def _parse_course_contents_candidates(
+    sections: object, *, root: str
+) -> dict[str, list[dict[str, object]]]:
+    """Build discovery candidates from token-based course contents."""
+    if not isinstance(sections, list) or len(sections) > 100:
+        raise InvalidMoodleResponse("mobile_course_contents_sections")
+    materials: dict[str, dict[str, object]] = {}
+    activities: dict[str, dict[str, object]] = {}
+    module_count = 0
+    try:
+        for section in sections:
+            if not isinstance(section, dict):
+                raise ValueError("mobile_course_contents_section")
+            raw_modules = section.get("modules", [])
+            if not isinstance(raw_modules, list) or len(raw_modules) > 500:
+                raise ValueError("mobile_course_contents_modules")
+            module_count += len(raw_modules)
+            if module_count > 500:
+                raise ValueError("mobile_course_contents_module_limit")
+            for module in raw_modules:
+                if not isinstance(module, dict) or module.get("uservisible") is not True:
+                    continue
+                module_name = module.get("modname")
+                if not isinstance(module_name, str):
+                    continue
+                material_kind = _MATERIAL_MODULE_KINDS.get(module_name)
+                activity_kind = _ACTIVITY_MODULE_KINDS.get(module_name)
+                if material_kind is None and activity_kind is None:
+                    continue
+                source_id = module.get("id")
+                title = module.get("name")
+                if (
+                    type(source_id) is not int
+                    or not 1 <= source_id <= 2_147_483_647
+                    or not isinstance(title, str)
+                    or not title.strip()
+                    or len(title) > 1_024
+                ):
+                    raise ValueError("mobile_course_contents_candidate")
+                key = str(source_id)
+                candidate: dict[str, object] = {
+                    "source_id": key,
+                    "title": title.strip(),
+                    "url": None
+                    if module_name == "label"
+                    else _candidate_url(module.get("url"), root, module_name, source_id),
+                    "relevance": _candidate_relevance(title.strip()),
+                }
+                if material_kind is not None:
+                    material = candidate | {"kind": material_kind}
+                    previous = materials.get(key)
+                    if previous is not None and previous != material:
+                        raise ValueError("mobile_course_contents_conflict")
+                    materials[key] = material
+                if activity_kind is not None:
+                    activity = candidate | {"kind": activity_kind}
+                    previous = activities.get(key)
+                    if previous is not None and previous != activity:
+                        raise ValueError("mobile_course_contents_conflict")
+                    activities[key] = activity
+
+        def sort_key(candidate: dict[str, object]) -> tuple[int, str]:
+            return int(str(candidate["source_id"])), str(candidate["title"])
+
+        return {
+            "materials": sorted(materials.values(), key=sort_key),
+            "activities": sorted(activities.values(), key=sort_key),
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        reason = (
+            str(error)
+            if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
+            else "mobile_course_contents_shape"
         )
         raise InvalidMoodleResponse(reason) from None
 
@@ -2314,33 +3013,28 @@ def _module_activity_description(raw: dict[str, object], *, kind: str) -> str:
 
 
 def _module_description_present(raw: dict[str, object], *, kind: str) -> bool:
-    # UFMG's mod_assign_get_assignments response includes ``intro`` but omits
-    # Moodle's optional ``activity`` field. The HTML page only repeats the
-    # intro and appends attachment names; requiring ``activity`` caused one
-    # unnecessary HTML request for every assignment.
-    return "intro" in raw
+    # A successful module endpoint response is authoritative. Moodle omits
+    # optional text fields (UFMG omits the assignment ``activity`` field) when
+    # they are empty; omission is an empty value, not a reason to fetch the
+    # activity's HTML page. Only a present non-text value is incomplete.
+    keys = ("intro", "activity") if kind == "assign" else ("intro",)
+    return all(key not in raw or raw[key] is None or isinstance(raw[key], str) for key in keys)
 
 
 def _module_attachments_present(raw: dict[str, object], *, kind: str) -> bool:
-    if kind == "assign":
-        # Student-facing assignment responses expose the actual task files in
-        # introattachments/introfiles. ``submissionattachments`` is a setting
-        # for files students may upload, not downloadable task material.
-        for key in ("introattachments", "introfiles"):
-            attachments = raw.get(key)
-            if isinstance(attachments, list) and (
-                not attachments
-                or any(
-                    isinstance(item, dict) and item.get("type", "file") == "file"
-                    for item in attachments
-                )
-            ):
-                return True
-        return False
-    # The quiz mobile endpoint does not consistently expose file lists.  Keep
-    # the HTML fallback when the installation omits them rather than silently
-    # losing offline attachments.
-    return "introattachments" in raw or "introfiles" in raw or "contents" in raw
+    # The normalizer merges every attachment collection Moodle returned.
+    # If the endpoint omits these optional arrays, the activity has no files
+    # in this snapshot; HTML scraping is not used as a second source.
+    keys = (
+        ("introattachments", "activityattachments", "introfiles")
+        if kind == "assign"
+        else ("introattachments", "introfiles", "contents")
+    )
+    for key in keys:
+        value = raw.get(key)
+        if key in raw and (not isinstance(value, list) or len(value) > 100):
+            return False
+    return True
 
 
 def _module_activity_attachments(raw: dict[str, object], *, root: str) -> list[dict[str, str]]:
@@ -2451,6 +3145,8 @@ def _parse_module_files(
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise InvalidMoodleResponse("module_files_json") from None
     if isinstance(decoded, dict) and "exception" in decoded:
+        if decoded.get("errorcode") in {"invalidtoken", "invalidtoken2"}:
+            raise MoodleAuthorizationRequired("Moodle authorization required")
         raise InvalidMoodleResponse("module_files_rejected")
     if not isinstance(decoded, list) or len(decoded) > 100:
         raise InvalidMoodleResponse("module_files_shape")

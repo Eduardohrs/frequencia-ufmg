@@ -59,6 +59,7 @@ class _Client:
         self._index = index
         self._fetch = fetch
         self.fetch_calls: list[int] = []
+        self.structured_calls: list[int] = []
         self._lock = threading.Lock()
 
     def list_activities(self, token, *, term, course_id, course_code):
@@ -68,6 +69,21 @@ class _Client:
         with self._lock:
             self.fetch_calls.append(source_id)
         return self._fetch(source_id=source_id, kind=kind)
+
+    def fetch_course_activity_bulk(self, *, webservice_token, private_token, term, course_id):
+        self.structured_calls.append(course_id)
+        return {
+            entry["source_id"]: {
+                "description": f"detail {entry['source_id']}",
+                "dates_text": "",
+                "has_due_date": False,
+                "submission_state": "unknown",
+                "submission_text": "",
+                "attachments": [],
+            }
+            for entries in self._index.values()
+            for entry in entries
+        }
 
 
 class _IncrementalClient(_Client):
@@ -105,7 +121,7 @@ class _IncrementalClient(_Client):
         }
 
 
-def test_incomplete_course_bulk_uses_module_bulk_before_html_fallback():
+def test_incomplete_course_bulk_uses_structured_module_bulk_before_failing():
     class ModuleBulkClient(_IncrementalClient):
         def __init__(self, index, fetch):
             super().__init__(index, fetch)
@@ -167,6 +183,7 @@ def test_incomplete_course_bulk_uses_module_bulk_before_html_fallback():
     assert resolved["source_id"] == "1"
     assert resolved["resolved_by"] == "module_bulk"
     assert resolved["endpoint"] == "mod_assign_get_assignments"
+    assert resolved["missing_fields"] == ["description", "attachments", "submission_state"]
 
 
 def test_module_bulk_can_resolve_without_a_generic_bulk_gap():
@@ -241,7 +258,7 @@ def test_snapshot_reuses_activity_index_shared_by_content_discovery():
     assert any(event == "moodle_activity_index_reused" for event, _ in logs)
 
 
-def test_module_bulk_ignores_activity_kinds_without_a_supported_service():
+def test_unsupported_activity_kind_fails_without_html_request():
     class ModuleBulkClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             self.bulk_calls.append(kwargs["course_id"])
@@ -271,13 +288,14 @@ def test_module_bulk_ignores_activity_kinds_without_a_supported_service():
 
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [1]
+    assert result["failed"] == 1
+    assert client.fetch_calls == []
     assert not any(event == "activity_snapshot_module_bulk_capture" for event, _ in logs)
+    assert any(event == "moodle_activity_structured_detail_failed" for event, _ in logs)
 
 
 @pytest.mark.parametrize("mode", ["shape", "missing"])
-def test_module_bulk_failures_keep_the_html_fallback(mode):
+def test_module_bulk_failures_are_reported_without_html_fallback(mode):
     class ProbeClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             self.bulk_calls.append(kwargs["course_id"])
@@ -308,14 +326,14 @@ def test_module_bulk_failures_keep_the_html_fallback(mode):
     )
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [1]
+    assert result["failed"] == 1
+    assert client.fetch_calls == []
     summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
     assert summary["module_bulk_failures"] == (1 if mode == "shape" else 0)
     assert (
-        any(event == "moodle_activity_module_bulk_detail_fallback" for event, _ in logs)
+        any(event == "moodle_activity_module_bulk_detail_failed" for event, _ in logs)
         if mode == "missing"
-        else any(event == "moodle_activity_module_bulk_unavailable" for event, _ in logs)
+        else any(event == "moodle_activity_structured_detail_failed" for event, _ in logs)
     )
 
 
@@ -366,15 +384,15 @@ def test_empty_module_bulk_fields_skip_html_n_plus_one_when_all_ids_are_present(
     assert summary["bulk_detail_gaps"] == 2
     assert summary["bulk_fallbacks"] == 0
     assert summary["html_activities"] == 0
-    assert summary["html_skipped_count"] == 2
+    assert summary["html_skipped_count"] == 0
     assert summary["fallback_by_kind"] == {}
     gaps = [event for event, _fields in logs if event == "moodle_activity_bulk_detail_gap"]
     assert len(gaps) == 2
     assert not any(event == "moodle_activity_html_fallback_started" for event, _ in logs)
-    assert any(event == "moodle_activity_html_fallback_skipped" for event, _ in logs)
+    assert any(event == "moodle_activity_structured_detail_completed" for event, _ in logs)
 
 
-def test_quiz_intro_does_not_hide_missing_attachment_list() -> None:
+def test_quiz_missing_attachment_detail_fails_without_html_enrichment() -> None:
     class PartialQuizClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             return {
@@ -408,11 +426,9 @@ def test_quiz_intro_does_not_hide_missing_attachment_list() -> None:
     )
     snapshots = _Snapshots()
 
-    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 0
-    assert client.fetch_calls == [1]
-    saved = snapshots.saved["poo"]["activities"][0]
-    assert saved["description"] == "Instruções HTML"
-    assert saved["attachments"] == [file]
+    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 1
+    assert client.fetch_calls == []
+    assert snapshots.saved == {}
 
 
 def test_empty_assignment_module_bulk_fields_skip_html_n_plus_one_when_all_ids_are_present():
@@ -474,10 +490,10 @@ def test_empty_assignment_module_bulk_fields_skip_html_n_plus_one_when_all_ids_a
     assert client.fetch_calls == []
     summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
     assert summary["html_activities"] == 0
-    assert summary["html_skipped_count"] == 2
+    assert summary["html_skipped_count"] == 0
 
 
-def test_assignment_status_does_not_hide_missing_attachments() -> None:
+def test_missing_assignment_attachment_payload_fails_without_html_enrichment() -> None:
     class PartialAssignmentClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             return {
@@ -521,14 +537,12 @@ def test_assignment_status_does_not_hide_missing_attachments() -> None:
     )
     snapshots = _Snapshots()
 
-    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 0
-    assert client.fetch_calls == [1]
-    saved = snapshots.saved["poo"]["activities"][0]
-    assert saved["submission_state"] == "submitted"
-    assert saved["attachments"] == [file]
+    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 1
+    assert client.fetch_calls == []
+    assert snapshots.saved == {}
 
 
-def test_assignment_submission_bulk_keeps_html_for_missing_statuses() -> None:
+def test_incomplete_assignment_details_fail_even_when_submission_status_exists() -> None:
     class PartialSubmissionClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             return {
@@ -594,14 +608,14 @@ def test_assignment_submission_bulk_keeps_html_for_missing_statuses() -> None:
         client_class=PartialSubmissionClient,
     )
     summary = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
-    assert summary["failed"] == 0
-    assert client.fetch_calls == [1, 2]
+    assert summary["failed"] == 1
+    assert client.fetch_calls == []
     fields = [item for event, item in logs if event == "activity_snapshots_synced"][-1]
     assert fields["submission_bulk_calls"] == 1
     assert fields["submission_bulk_statuses"] == 1
 
 
-def test_assignment_submission_bulk_failure_keeps_the_html_fallback() -> None:
+def test_assignment_submission_bulk_failure_is_not_masked_by_html() -> None:
     class FailingSubmissionClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             return {
@@ -641,13 +655,13 @@ def test_assignment_submission_bulk_failure_keeps_the_html_fallback() -> None:
         lambda *, source_id, kind: {"description": "HTML", "attachments": []},
         client_class=FailingSubmissionClient,
     )
-    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 0
+    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 1
     fields = [item for event, item in logs if event == "activity_snapshots_synced"][-1]
     assert fields["submission_bulk_failures"] == 1
-    assert client.fetch_calls == [1]
+    assert client.fetch_calls == []
 
 
-def test_assignment_submission_bulk_failure_metadata_shape_keeps_html_fallback() -> None:
+def test_malformed_assignment_submission_metadata_is_not_masked_by_html() -> None:
     class MalformedSubmissionClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             return {
@@ -687,13 +701,13 @@ def test_assignment_submission_bulk_failure_metadata_shape_keeps_html_fallback()
         lambda *, source_id, kind: {"description": "HTML", "attachments": []},
         client_class=MalformedSubmissionClient,
     )
-    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 0
+    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 1
     fields = [item for event, item in logs if event == "activity_snapshots_synced"][-1]
     assert fields["submission_bulk_failures"] == 1
-    assert client.fetch_calls == [1]
+    assert client.fetch_calls == []
 
 
-def test_partial_module_bulk_fields_are_preserved_when_html_has_no_enrichment():
+def test_partial_module_bulk_fields_fail_without_html_enrichment():
     class PartialModuleBulkClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             self.bulk_calls.append(kwargs["course_id"])
@@ -737,18 +751,13 @@ def test_partial_module_bulk_fields_are_preserved_when_html_has_no_enrichment():
     )
     snapshots = _Snapshots()
 
-    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 0
-    saved = snapshots.saved["poo"]["activities"][0]
-    assert saved["description"] == "Descrição estruturada"
-    assert saved["dates_text"] == "Vencimento: 2026-12-01"
-    assert saved["has_due_date"] is True
-    assert client.fetch_calls == [1]
-    summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
-    assert summary["html_activities"] == 1
-    assert summary["html_skipped_count"] == 0
+    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 1
+    assert snapshots.saved == {}
+    assert client.fetch_calls == []
+    assert any(event == "moodle_activity_structured_detail_failed" for event, _ in logs)
 
 
-def test_module_bulk_capability_failure_is_cached_for_later_courses():
+def test_module_bulk_missing_course_item_does_not_disable_later_courses():
     class ProbeClient(_IncrementalClient):
         def __init__(self, index, fetch):
             super().__init__(index, fetch)
@@ -808,10 +817,9 @@ def test_module_bulk_capability_failure_is_cached_for_later_courses():
         ],
     )
 
-    assert result["failed"] == 0
-    assert client.module_calls == [(77, "assign")]
-    skipped = [fields for event, fields in logs if event == "moodle_activity_module_bulk_skipped"]
-    assert skipped and skipped[-1]["moodle_course_id"] == 78
+    assert result["failed"] == 2
+    assert client.module_calls == [(77, "assign"), (78, "assign")]
+    assert not any(event == "moodle_activity_module_bulk_skipped" for event, _ in logs)
 
 
 def test_empty_module_bulk_payload_is_scoped_to_each_course():
@@ -888,7 +896,7 @@ def test_empty_module_bulk_payload_is_scoped_to_each_course():
     assert client.module_calls == [(77, "quiz"), (78, "quiz")]
     summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
     assert summary["html_activities"] == 0
-    assert summary["html_skipped_count"] == 2
+    assert summary["html_skipped_count"] == 0
     for course_id in ("poo", "mat"):
         saved = next(
             activity
@@ -920,8 +928,8 @@ def test_module_bulk_skips_when_tokens_are_not_usable():
 
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [1]
+    assert result["failed"] == 1
+    assert client.fetch_calls == []
 
 
 def _build(
@@ -1151,6 +1159,8 @@ def test_module_bulk_prefetch_coverage_requires_every_indexed_detail():
     assert not activities_module._module_prefetch_covers_activities(
         [entry], {0}, default_course_id="77", details=incomplete, kinds={"assign"}
     )
+
+
 def test_force_sync_falls_back_to_course_batch_when_multi_course_batch_fails():
     class FailedBatchClient(_IncrementalClient):
         def fetch_activity_modules_bulk(self, **_kwargs):
@@ -1226,8 +1236,9 @@ def test_force_sync_skips_module_prefetch_without_saved_moodle_tokens():
         ],
     )
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [1]
+    assert result["failed"] == 1
+    assert result["failed_courses"][0]["reason"] == "no_structured_detail"
+    assert client.fetch_calls == []
 
 
 def test_force_sync_skips_batch_prefetch_when_index_has_no_supported_modules():
@@ -1283,21 +1294,20 @@ def _bare_service(max_workers=None, update_workers=None) -> CourseActivityServic
     )
 
 
-def test_concurrent_capture_preserves_index_order_despite_out_of_order_completion():
+def test_course_bulk_capture_preserves_moodle_index_order_without_per_item_requests():
     courses = [_course("poo")]
     entries = [_entry(i) for i in range(1, 9)]
     index = {"ELEpoo": entries}
 
     def fetch(*, source_id, kind):
-        # Earlier indexes sleep longer, so completion order is reversed.
-        time.sleep(0.06 * (len(entries) - source_id + 1) / len(entries))
-        return {"description": f"detail {source_id}", "attachments": []}
+        raise AssertionError("the course bulk response must not issue per-item requests")
 
     service, client, logs = _build(courses, index, fetch, max_workers=4)
     snapshots = _Snapshots()
     result = service.sync_snapshots("owner", now=1793188800, snapshots=snapshots)
     assert result == {"updated": 1, "failed": 0, "failed_courses": []}
-    assert sorted(client.fetch_calls) == list(range(1, 9))
+    assert client.fetch_calls == []
+    assert client.structured_calls == [77]
     saved = snapshots.saved["poo"]
     assert [a["source_id"] for a in saved["activities"]] == [str(i) for i in range(1, 9)]
     assert [a["description"] for a in saved["activities"]] == [f"detail {i}" for i in range(1, 9)]
@@ -1450,7 +1460,7 @@ def test_incremental_sync_checks_each_metaturma_course():
     assert summary["updates_changed"] == 1
 
 
-def test_bulk_omissions_fall_back_to_html_without_persisting_private_flags():
+def test_bulk_omissions_fail_without_html_requests_or_persisting_partial_data():
     class IncompleteBulkClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             self.bulk_calls.append(kwargs["course_id"])
@@ -1485,83 +1495,36 @@ def test_bulk_omissions_fall_back_to_html_without_persisting_private_flags():
 
     result = service.sync_snapshots("owner", now=1, snapshots=snapshots)
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [1]
-    saved = snapshots.saved["poo"]["activities"][0]
-    assert saved["description"] == "HTML instructions"
-    assert not any(key.startswith("_bulk_") for key in saved)
+    assert result["failed"] == 1
+    assert client.fetch_calls == []
+    assert snapshots.saved == {}
     summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
-    assert summary["bulk_fallbacks"] == 1
+    assert summary["bulk_fallbacks"] == 0
     assert summary["bulk_detail_gaps"] == 1
-    assert summary["html_activities"] == 1
-    fallback = next(fields for event, fields in logs if event == "moodle_activity_bulk_detail_gap")
-    assert fallback["source_id"] == "1"
-    assert fallback["missing_fields"] == ["description", "attachments"]
-    assert fallback["resolution_stage"] == "awaiting_module_bulk_or_html"
-    html_started = next(
-        fields for event, fields in logs if event == "moodle_activity_html_fallback_started"
+    assert summary["html_activities"] == 0
+    failure = next(fields for event, fields in logs if event == "moodle_activity_bulk_detail_gap")
+    assert failure["source_id"] == "1"
+    assert failure["missing_fields"] == ["description", "attachments", "submission_state"]
+    assert failure["resolution_stage"] == "awaiting_module_bulk"
+    activity_failure = next(
+        fields for event, fields in logs if event == "activity_snapshot_activity_failed"
     )
-    assert html_started["activity_count"] == 1
-    html_result = next(
-        fields for event, fields in logs if event == "moodle_activity_html_detail_result"
-    )
-    assert html_result["outcome"] == "complete"
-    assert html_result["fallback_reason"] == "missing_bulk_fields"
-    assert html_result["description_chars"] == len("HTML instructions")
-    assert html_result["attachment_count"] == 1
-    resolved = next(
-        fields for event, fields in logs if event == "moodle_activity_bulk_detail_resolved"
-    )
-    assert resolved["resolved_by"] == "html_detail"
-    assert resolved["outcome"] == "succeeded"
-    assert resolved["attachment_count"] == 1
-    assert snapshots.saved["poo"]["activities"][0].get("_html_response_bytes") is None
+    assert activity_failure["reason"] == "missing_bulk_fields"
+    assert activity_failure["endpoint_strategy"] == "structured_only"
+    assert activity_failure["missing_fields"] == [
+        "description",
+        "attachments",
+        "submission_state",
+    ]
 
 
-def test_html_detail_quality_normalizes_invalid_metadata_and_allowlisted_empty_fields():
-    quality = activities_module._html_detail_quality(
-        {
-            "description": "text",
-            "attachments": [{"name": "file"}],
-            "_html_description_chars": -1,
-            "_html_attachment_count": "invalid",
-            "_html_empty_fields": ["attachments", "ignored"],
-            "_html_response_status": 700,
-            "_html_response_bytes": -1,
-        }
-    )
-
-    assert quality == {
-        "response_status": 200,
-        "response_bytes": None,
-        "description_chars": 4,
-        "attachment_count": 1,
-        "empty_fields": ["attachments"],
-        "outcome": "partial",
-        "metadata_source": "client",
-    }
-    complete = activities_module._html_detail_quality(
-        {
-            "description": "text",
-            "attachments": [{"name": "file"}],
-            "_html_description_chars": 4,
-            "_html_attachment_count": 1,
-            "_html_empty_fields": [],
-            "_html_response_status": 200,
-            "_html_response_bytes": 42,
-        }
-    )
-    assert complete["outcome"] == "complete"
-    assert complete["metadata_source"] == "client"
-
-
-def test_bulk_failure_records_reason_for_the_following_html_fallback():
+def test_bulk_failure_records_reason_and_does_not_request_activity_html():
     class BrokenBulkClient(_IncrementalClient):
         def fetch_course_activity_bulk(self, **kwargs):
             self.bulk_calls.append(kwargs["course_id"])
             raise InvalidMoodleResponse("course_activity_bulk_shape")
 
-    service, _client, logs = _build(
+    service, client, logs = _build(
         [_course("poo")],
         {"ELEpoo": [_entry(1)]},
         lambda *, source_id, kind: {"description": "HTML", "attachments": []},
@@ -1570,134 +1533,15 @@ def test_bulk_failure_records_reason_for_the_following_html_fallback():
 
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
-    assert result["failed"] == 0
-    html_result = next(
-        fields for event, fields in logs if event == "moodle_activity_html_detail_result"
-    )
-    assert html_result["fallback_reason"] == "bulk_unavailable"
-
-
-def test_non_mapping_html_detail_is_reported_as_a_failed_fallback():
-    class IncompleteBulkClient(_IncrementalClient):
-        def fetch_course_activity_bulk(self, **kwargs):
-            self.bulk_calls.append(kwargs["course_id"])
-            return {
-                "1": {
-                    "description": "",
-                    "dates_text": "",
-                    "has_due_date": False,
-                    "submission_state": "unknown",
-                    "submission_text": "",
-                    "attachments": [],
-                    "_bulk_description_present": False,
-                    "_bulk_attachments_present": False,
-                }
-            }
-
-    service, _client, logs = _build(
-        [_course("poo")],
-        {"ELEpoo": [_entry(1)]},
-        lambda *, source_id, kind: [],
-        client_class=IncompleteBulkClient,
-    )
-
-    result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
-
     assert result["failed"] == 1
-    html_result = next(
-        fields for event, fields in logs if event == "moodle_activity_html_detail_result"
+    assert client.fetch_calls == []
+    bulk_failure = next(
+        fields for event, fields in logs if event == "moodle_activity_bulk_unavailable"
     )
-    assert html_result["outcome"] == "failed"
-    assert html_result["error_reason"] == "activity_page_shape"
+    assert bulk_failure["reason"] == "InvalidMoodleResponse"
 
 
-@pytest.mark.parametrize(
-    ("detail", "expected_outcome", "expected_empty"),
-    [
-        ({"description": "", "attachments": []}, "empty_fields", ["description", "attachments"]),
-        ({"description": "Only text", "attachments": []}, "partial", ["attachments"]),
-    ],
-)
-def test_html_fallback_reports_empty_fields_as_quality_not_failure(
-    detail, expected_outcome, expected_empty
-):
-    class IncompleteBulkClient(_IncrementalClient):
-        def fetch_course_activity_bulk(self, **kwargs):
-            self.bulk_calls.append(kwargs["course_id"])
-            return {
-                "1": {
-                    "description": "",
-                    "dates_text": "",
-                    "has_due_date": False,
-                    "submission_state": "unknown",
-                    "submission_text": "",
-                    "attachments": [],
-                    "_bulk_description_present": False,
-                    "_bulk_attachments_present": False,
-                }
-            }
-
-    service, _client, logs = _build(
-        [_course("poo")],
-        {"ELEpoo": [_entry(1)]},
-        lambda *, source_id, kind: detail,
-        client_class=IncompleteBulkClient,
-    )
-
-    result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
-
-    assert result["failed"] == 0
-    html_result = next(
-        fields for event, fields in logs if event == "moodle_activity_html_detail_result"
-    )
-    assert html_result["outcome"] == expected_outcome
-    assert html_result["empty_fields"] == expected_empty
-    summary = next(fields for event, fields in logs if event == "activity_snapshots_synced")
-    assert summary["html_quality_counts"][expected_outcome] == 1
-
-
-def test_html_fallback_failure_is_distinguished_from_empty_html_fields():
-    class IncompleteBulkClient(_IncrementalClient):
-        def fetch_course_activity_bulk(self, **kwargs):
-            self.bulk_calls.append(kwargs["course_id"])
-            return {
-                "1": {
-                    "description": "",
-                    "dates_text": "",
-                    "has_due_date": False,
-                    "submission_state": "unknown",
-                    "submission_text": "",
-                    "attachments": [],
-                    "_bulk_description_present": False,
-                    "_bulk_attachments_present": False,
-                }
-            }
-
-    def failing_fetch(*, source_id, kind):
-        raise InvalidMoodleResponse(
-            "activity_page_shape", details={"response_status": 200, "response_bytes": 3}
-        )
-
-    service, _client, logs = _build(
-        [_course("poo")],
-        {"ELEpoo": [_entry(1)]},
-        failing_fetch,
-        client_class=IncompleteBulkClient,
-    )
-
-    result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
-
-    assert result["failed"] == 1
-    html_result = next(
-        fields for event, fields in logs if event == "moodle_activity_html_detail_result"
-    )
-    assert html_result["outcome"] == "failed"
-    assert html_result["error_reason"] == "activity_page_shape"
-    assert html_result["response_status"] == 200
-    assert html_result["response_bytes"] == 3
-
-
-def test_incomplete_bulk_capability_skips_the_extra_request():
+def test_incomplete_bulk_capability_fails_without_an_html_request():
     class IncompleteBulkCapabilityClient(_IncrementalClient):
         bulk_activity_details_complete = False
 
@@ -1717,13 +1561,13 @@ def test_incomplete_bulk_capability_skips_the_extra_request():
 
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
-    assert result["failed"] == 0
+    assert result["failed"] == 1
     assert client.bulk_calls == []
-    assert client.fetch_calls == [1]
+    assert client.fetch_calls == []
     assert any(event == "moodle_activity_bulk_skipped" for event, _ in logs)
 
 
-def test_bulk_miss_falls_back_only_for_the_missing_changed_activity():
+def test_bulk_miss_fails_only_changed_activity_without_html_request():
     courses = [_course("poo")]
     index = {"ELEpoo": [_entry(1), _entry(2)]}
     service, client, logs = _build(
@@ -1746,16 +1590,16 @@ def test_bulk_miss_falls_back_only_for_the_missing_changed_activity():
 
     result = service.sync_snapshots("owner", now=1_793_188_900, snapshots=snapshots)
 
-    assert result["failed"] == 0
-    assert client.fetch_calls == [2]
+    assert result["failed"] == 1
+    assert client.fetch_calls == []
     summary = [fields for event, fields in logs if event == "activity_snapshots_synced"][-1]
     assert summary["reused_activities"] == 1
     assert summary["bulk_activities"] == 0
-    assert summary["bulk_fallbacks"] == 1
+    assert summary["bulk_fallbacks"] == 0
     assert summary["bulk_detail_gaps"] == 1
-    assert summary["html_activities"] == 1
-    fallback = next(fields for event, fields in logs if event == "moodle_activity_bulk_detail_gap")
-    assert fallback["reason"] == "activity_missing_from_bulk_response"
+    assert summary["html_activities"] == 0
+    gap = next(fields for event, fields in logs if event == "moodle_activity_bulk_detail_gap")
+    assert gap["reason"] == "activity_missing_from_bulk_response"
 
 
 def test_failed_change_probe_refreshes_all_through_bulk_path():
@@ -1856,7 +1700,7 @@ def test_assignment_submission_details_are_rechecked_after_a_bounded_window():
     )
 
 
-def test_token_store_failure_falls_back_to_html_and_is_observable():
+def test_token_store_failure_does_not_fall_back_to_html_and_is_observable():
     courses = [_course("poo")]
     index = {"ELEpoo": [_entry(1)]}
     service, client, logs = _build(
@@ -1869,7 +1713,8 @@ def test_token_store_failure_falls_back_to_html_and_is_observable():
         raise MoodleTokenStoreUnavailable("store unavailable")
 
     service._tokens = SimpleNamespace(load=fail_load)
-    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 0
+    assert service.sync_snapshots("owner", now=1, snapshots=_Snapshots())["failed"] == 1
+    assert client.fetch_calls == []
     assert any(event == "moodle_activity_bulk_unavailable" for event, _ in logs)
 
 
@@ -1946,7 +1791,7 @@ def test_new_index_entry_takes_the_non_reused_update_branch():
     assert client.bulk_calls == [77]
 
 
-def test_invalid_mobile_token_shape_skips_bulk_without_failing_sync():
+def test_invalid_mobile_token_shape_fails_without_html_fallback():
     service, client, _ = _build(
         [_course("poo")],
         {"ELEpoo": [_entry(1)]},
@@ -1959,12 +1804,12 @@ def test_invalid_mobile_token_shape_skips_bulk_without_failing_sync():
         )
     )
     snapshots = _Snapshots()
-    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 0
+    assert service.sync_snapshots("owner", now=1, snapshots=snapshots)["failed"] == 1
     assert client.bulk_calls == []
-    assert client.fetch_calls == [1]
+    assert client.fetch_calls == []
 
 
-def test_bulk_invalid_payload_and_exception_fall_back_to_html():
+def test_bulk_invalid_payload_and_exception_are_reported_without_html_fallback():
     class BadBulkClient(_IncrementalClient):
         mode = "shape"
 
@@ -1988,25 +1833,24 @@ def test_bulk_invalid_payload_and_exception_fall_back_to_html():
         client_class=BadBulkClient,
     )
     snapshots = _Snapshots()
-    service.sync_snapshots("owner", now=1, snapshots=snapshots)
+    first = service.sync_snapshots("owner", now=1, snapshots=snapshots)
     client.mode = "error"
-    service.sync_snapshots("owner", now=2, snapshots=_Snapshots())
-    assert client.fetch_calls == [1, 1]
+    second = service.sync_snapshots("owner", now=2, snapshots=_Snapshots())
+    assert first["failed"] == second["failed"] == 1
+    assert client.fetch_calls == []
     assert sum(event == "moodle_activity_bulk_unavailable" for event, _ in logs) >= 2
 
 
-def test_partial_failure_attempts_every_activity_and_preserves_the_previous_snapshot():
+def test_structured_bulk_failure_preserves_previous_snapshot_without_html_requests():
     courses = [_course("poo")]
     index = {"ELEpoo": [_entry(1), _entry(2), _entry(3, kind="quiz")]}
 
-    def fetch(*, source_id, kind):
-        if source_id == 1:
-            raise InvalidMoodleResponse("activity_page_shape", details={"upstream_status": 500})
-        if source_id == 3:
+    class FailingBulkClient(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            self.bulk_calls.append(kwargs["course_id"])
             raise MoodleUnavailable("rate limited", upstream_status=429)
-        return {"description": "ok", "attachments": []}
 
-    service, client, logs = _build(courses, index, fetch, max_workers=2)
+    service, client, logs = _build(courses, index, lambda **_: {}, client_class=FailingBulkClient)
     snapshots = _Snapshots()
     previous = {
         "course_id": "poo",
@@ -2015,121 +1859,146 @@ def test_partial_failure_attempts_every_activity_and_preserves_the_previous_snap
         "activities": [_entry(1)],
     }
     snapshots.saved["poo"] = copy.deepcopy(previous)
+
     result = service.sync_snapshots("owner", now=1793188800, snapshots=snapshots)
-    # No task is cancelled on the first failure: all activities were attempted.
-    assert sorted(client.fetch_calls) == [1, 2, 3]
+
+    assert client.fetch_calls == []
     assert result["failed"] == 1 and result["updated"] == 0
-    issue = result["failed_courses"][0]
-    assert issue["course_id"] == "poo"
-    assert issue["reason"] == "activity_page_shape"
-    assert issue["retained_previous"] is True
-    # The previous valid snapshot is never replaced by empty/partial data.
+    assert result["failed_courses"][0]["reason"] == "bulk_unavailable"
+    assert result["failed_courses"][0]["retained_previous"] is True
     assert snapshots.saved["poo"] == previous
     assert not any(
         event == "academic_sync_stage_completed"
         and fields.get("stage") == "activity_snapshot_persist"
         for event, fields in logs
     )
-    failures = [f for e, f in logs if e == "activity_snapshot_activity_failed"]
-    assert len(failures) == 2
-    by_source = {f["source_id"]: f for f in failures}
-    first = by_source["1"]
-    assert first["course_id"] == "poo"
-    assert first["course_code"] == "ELEpoo"
-    assert first["term"] == "2026-2"
-    assert first["kind"] == "assign"
-    assert first["reason"] == "activity_page_shape"
-    assert first["exception_type"] == "InvalidMoodleResponse"
-    assert first["upstream_class"] == "http_500"
-    assert first["upstream_status"] == 500
-    assert first["attempt"] == 1
-    assert isinstance(first["duration_ms"], int)
-    second = by_source["3"]
-    assert second["kind"] == "quiz"
-    assert second["reason"] == "MoodleUnavailable"
-    assert second["exception_type"] == "MoodleUnavailable"
-    assert second["upstream_class"] == "http_429"
-    assert second["upstream_status"] == 429
-    assert "detail" not in str(failures) and "token-safe" not in str(failures)
-    summary = next(f for e, f in logs if e == "activity_snapshots_synced")
-    assert summary["failed"] == 1 and summary["failed_activities"] == 2
-    assert summary["concurrency"] == 2 and summary["total_courses"] == 1
-    assert summary["html_quality_counts"] == {"partial": 1, "failed": 2}
-    assert summary["html_empty_field_counts"] == {"attachments": 1}
+    failures = [
+        fields for event, fields in logs if event == "moodle_activity_structured_detail_failed"
+    ]
+    assert len(failures) == 3
+    assert {item["endpoint_strategy"] for item in failures} == {"structured_only"}
+    bulk_error = next(
+        fields for event, fields in logs if event == "moodle_activity_bulk_unavailable"
+    )
+    assert bulk_error["upstream_class"] == "http_429"
+    summary = next(fields for event, fields in logs if event == "activity_snapshots_synced")
+    assert summary["failed"] == 1 and summary["failed_activities"] == 3
+    assert summary["structured_detail_failures"] == 3
+    assert summary["html_activities"] == 0
 
 
-def test_capture_raises_one_course_level_failure_with_count_and_first_reason():
+def test_capture_raises_one_course_level_failure_for_structured_endpoint_error():
+    class FailingBulkClient(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            raise InvalidMoodleResponse("course_activity_bulk_shape")
+
     courses = [_course("poo")]
-    index = {"ELEpoo": [_entry(1), _entry(2), _entry(3)]}
-
-    def fetch(*, source_id, kind):
-        if source_id in (1, 3):
-            raise InvalidMoodleResponse("activity_page_shape")
-        return {"description": "ok", "attachments": []}
-
-    service, client, logs = _build(courses, index, fetch, max_workers=2)
+    service, _client, _logs = _build(
+        courses,
+        {"ELEpoo": [_entry(1), _entry(2), _entry(3)]},
+        lambda **_: {},
+        client_class=FailingBulkClient,
+    )
     snapshots = _Snapshots()
     with pytest.raises(ActivitySnapshotCaptureFailed) as captured:
-        service._capture_snapshot("owner", courses[0], 1793188800, snapshots)
-    assert captured.value.failed_count == 2
-    assert captured.value.first_reason == "activity_page_shape"
+        service._capture_snapshot(
+            "owner",
+            courses[0],
+            1793188800,
+            snapshots,
+            mobile_tokens=SimpleNamespace(
+                term="2026-2", webservice_token="w" * 32, private_token="p" * 32
+            ),
+        )
+    assert captured.value.failed_count == 3
+    assert captured.value.first_reason == "bulk_unavailable"
     assert snapshots.saved == {}
 
 
-def test_timeout_failure_is_classified_as_timeout_and_not_masked():
-    courses = [_course("poo")]
-    index = {"ELEpoo": [_entry(1), _entry(2)]}
+def test_timeout_failure_is_visible_at_the_structured_endpoint_level():
+    class TimeoutBulkClient(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            raise MoodleUnavailable("slow upstream", timed_out=True)
 
-    def fetch(*, source_id, kind):
-        raise MoodleUnavailable("slow upstream", timed_out=True)
-
-    service, client, logs = _build(courses, index, fetch, max_workers=2)
+    service, client, logs = _build(
+        [_course("poo")],
+        {"ELEpoo": [_entry(1), _entry(2)]},
+        lambda **_: {},
+        client_class=TimeoutBulkClient,
+    )
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
     assert result["failed"] == 1 and result["updated"] == 0
-    failures = [f for e, f in logs if e == "activity_snapshot_activity_failed"]
-    assert len(failures) == 2
-    for failure in failures:
-        assert failure["upstream_class"] == "timeout"
-        assert failure["exception_type"] == "MoodleUnavailable"
-        assert failure["reason"] == "MoodleUnavailable"
-        assert "upstream_status" not in failure
-        assert failure["attempt"] == 1
+    assert client.fetch_calls == []
+    failure = next(fields for event, fields in logs if event == "moodle_activity_bulk_unavailable")
+    assert failure["upstream_class"] == "timeout"
+    detail_failures = [
+        fields for event, fields in logs if event == "moodle_activity_structured_detail_failed"
+    ]
+    assert len(detail_failures) == 2
+    assert all(item["reason"] == "bulk_unavailable" for item in detail_failures)
 
 
-def test_unexpected_error_is_classified_as_error_not_success():
-    courses = [_course("poo")]
-    index = {"ELEpoo": [_entry(1)]}
+def test_unexpected_structured_endpoint_error_is_not_success():
+    class BrokenBulkClient(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            raise ValueError("boom")
 
-    def fetch(*, source_id, kind):
-        raise ValueError("boom")
-
-    service, client, logs = _build(courses, index, fetch, max_workers=1)
+    service, client, logs = _build(
+        [_course("poo")],
+        {"ELEpoo": [_entry(1)]},
+        lambda **_: {},
+        client_class=BrokenBulkClient,
+    )
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
     assert result["failed"] == 1
-    failure = next(f for e, f in logs if e == "activity_snapshot_activity_failed")
+    assert client.fetch_calls == []
+    failure = next(fields for event, fields in logs if event == "moodle_activity_bulk_unavailable")
     assert failure["upstream_class"] == "error"
     assert failure["reason"] == "ValueError"
-    assert failure["exception_type"] == "ValueError"
-    assert "upstream_status" not in failure
 
 
 def test_one_failing_course_does_not_block_other_courses():
     courses = [_course("poo"), _course("mat")]
     index = {"ELEpoo": [_entry(1), _entry(2)], "ELEmat": [_entry(5)]}
 
-    def fetch(*, source_id, kind):
-        if source_id in (1, 2):
-            raise MoodleUnavailable("maintenance")
-        return {"description": "ok", "attachments": []}
+    class OneCourseUnavailable(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            self.bulk_calls.append(kwargs["course_id"])
+            if kwargs["course_id"] == 77:
+                raise MoodleUnavailable("maintenance")
+            return {"5": {"description": "ok", "attachments": []}}
 
-    service, client, logs = _build(courses, index, fetch, max_workers=4)
+    service, client, logs = _build(
+        courses, index, lambda **_: {}, client_class=OneCourseUnavailable
+    )
     snapshots = _Snapshots()
-    result = service.sync_snapshots("owner", now=1, snapshots=snapshots)
+    discovered = [
+        {
+            "course_id": "poo",
+            "course_code": "ELEpoo",
+            "term": "2026-2",
+            "moodle_course_id": "77",
+            "status": "found",
+            "candidates": [],
+            "activity_candidates": [_entry(1), _entry(2)],
+        },
+        {
+            "course_id": "mat",
+            "course_code": "ELEmat",
+            "term": "2026-2",
+            "moodle_course_id": "78",
+            "status": "found",
+            "candidates": [],
+            "activity_candidates": [_entry(5)],
+        },
+    ]
+    result = service.sync_snapshots("owner", now=1, snapshots=snapshots, discovered=discovered)
     assert result["updated"] == 1 and result["failed"] == 1
     assert set(snapshots.saved) == {"mat"}
     assert result["failed_courses"][0]["course_id"] == "poo"
     assert result["failed_courses"][0]["retained_previous"] is True
-    summary = next(f for e, f in logs if e == "activity_snapshots_synced")
+    assert client.fetch_calls == []
+    summary = next(fields for event, fields in logs if event == "activity_snapshots_synced")
     assert summary["total_courses"] == 2
     assert summary["updated"] == 1 and summary["failed"] == 1
     assert summary["failed_activities"] == 2
@@ -2139,79 +2008,65 @@ def test_failed_courses_list_is_capped_while_the_count_stays_exact():
     courses = [_course(f"c{i}") for i in range(25)]
     index = {course["code"]: [_entry(1)] for course in courses}
 
-    def fetch(*, source_id, kind):
-        raise MoodleUnavailable("down")
+    class Unavailable(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            raise MoodleUnavailable("down")
 
-    service, client, logs = _build(courses, index, fetch, max_workers=4)
+    service, _client, _logs = _build(courses, index, lambda **_: {}, client_class=Unavailable)
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
     assert result["failed"] == 25
     assert len(result["failed_courses"]) == 20
 
 
 @pytest.mark.parametrize("workers", [1, 3])
-def test_pool_never_exceeds_the_configured_max_workers(workers):
+def test_course_bulk_avoids_per_activity_requests_independent_of_worker_setting(workers):
     courses = [_course("poo")]
     index = {"ELEpoo": [_entry(i) for i in range(1, 13)]}
-    in_flight = 0
-    peak = 0
-    lock = threading.Lock()
 
     def fetch(*, source_id, kind):
-        nonlocal in_flight, peak
-        with lock:
-            in_flight += 1
-            peak = max(peak, in_flight)
-        time.sleep(0.02)
-        with lock:
-            in_flight -= 1
-        return {"description": f"detail {source_id}", "attachments": []}
+        raise AssertionError("the course bulk response must not issue per-item requests")
 
     service, client, logs = _build(courses, index, fetch, max_workers=workers)
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
     assert result["updated"] == 1 and result["failed"] == 0
-    assert len(client.fetch_calls) == 12
-    assert peak == workers
+    assert client.fetch_calls == []
+    assert client.structured_calls == [77]
     summary = next(f for e, f in logs if e == "activity_snapshots_synced")
     assert summary["concurrency"] == workers
 
 
-def test_html_fallback_budget_is_shared_across_parallel_course_workers():
-    courses = [_course(f"c{i}") for i in range(4)]
-    index = {course["code"]: [_entry(i) for i in range(1, 4)] for course in courses}
+def test_course_workers_are_bounded_by_the_configured_max_workers():
     in_flight = 0
     peak = 0
     lock = threading.Lock()
 
-    def fetch(*, source_id, kind):
-        nonlocal in_flight, peak
-        with lock:
-            in_flight += 1
-            peak = max(peak, in_flight)
-        time.sleep(0.02)
-        with lock:
-            in_flight -= 1
-        return {"description": f"detail {source_id}", "attachments": []}
+    class SlowBulkClient(_IncrementalClient):
+        def fetch_course_activity_bulk(self, **kwargs):
+            nonlocal in_flight, peak
+            with lock:
+                in_flight += 1
+                peak = max(peak, in_flight)
+            time.sleep(0.02)
+            with lock:
+                in_flight -= 1
+            return super().fetch_course_activity_bulk(**kwargs)
 
+    courses = [_course(f"c{i}") for i in range(6)]
+    index = {course["code"]: [_entry(i, kind="quiz") for i in range(1, 4)] for course in courses}
     service, client, logs = _build(
         courses,
         index,
-        fetch,
+        lambda **_kwargs: {"description": "HTML", "attachments": []},
+        client_class=SlowBulkClient,
         max_workers=2,
-        mobile_tokens=False,
     )
     result = service.sync_snapshots("owner", now=1, snapshots=_Snapshots())
 
     assert result["updated"] == len(courses) and result["failed"] == 0
-    assert len(client.fetch_calls) == 12
-    assert peak == 2
-    captures = [
-        fields
-        for event, fields in logs
-        if event == "academic_sync_stage_completed"
-        and fields.get("stage") == "activity_snapshot_capture"
-    ]
-    assert len(captures) == 12
-    assert {fields["html_fallback_concurrency_limit"] for fields in captures} == {2}
+    assert client.fetch_calls == []
+    assert 1 <= peak <= 2
+    summary = next(fields for event, fields in logs if event == "activity_snapshots_synced")
+    assert summary["course_concurrency"] == 2
 
 
 @pytest.mark.parametrize(
@@ -2368,43 +2223,41 @@ def _activity_client(responses) -> MoodleStructuredDatesClient:
     return MoodleStructuredDatesClient(opener=_FakeOpener(responses))
 
 
-def test_http_error_is_classified_with_its_upstream_status():
-    error = HTTPError(
-        "https://virtual.ufmg.br/20262/mod/assign/view.php?id=7",
-        429,
-        "too many requests",
-        Message(),
-        None,
-    )
+@pytest.mark.parametrize(
+    "error,timed_out,status",
+    [
+        (
+            HTTPError(
+                "https://virtual.ufmg.br/20262/lib/ajax/service.php",
+                429,
+                "too many requests",
+                Message(),
+                None,
+            ),
+            False,
+            429,
+        ),
+        (TimeoutError("timed out"), True, None),
+        (URLError(TimeoutError("timed out")), True, None),
+        (URLError(OSError("reset")), False, None),
+    ],
+    ids=["http_429", "timeout", "wrapped_timeout", "network_reset"],
+)
+def test_structured_request_errors_are_classified_for_telemetry(error, timed_out, status):
     client = _activity_client([_idp(), _moodle_dashboard(), error])
     with pytest.raises(MoodleUnavailable) as captured:
-        client.fetch_activity("token-safe", term="2026-2", source_id=7, kind="assign")
-    assert captured.value.upstream_status == 429
-    assert captured.value.timed_out is False
+        client.list_activities("token-safe", term="2026-2", course_id=7)
+    assert captured.value.timed_out is timed_out
+    assert captured.value.upstream_status == status
 
 
-def test_timeout_error_is_classified_as_timeout():
-    client = _activity_client([_idp(), _moodle_dashboard(), TimeoutError("timed out")])
-    with pytest.raises(MoodleUnavailable) as captured:
-        client.fetch_activity("token-safe", term="2026-2", source_id=7, kind="assign")
-    assert captured.value.timed_out is True
-    assert captured.value.upstream_status is None
-
-
-def test_wrapped_url_timeout_is_also_classified_as_timeout():
-    client = _activity_client([_idp(), _moodle_dashboard(), URLError(TimeoutError("timed out"))])
-    with pytest.raises(MoodleUnavailable) as captured:
-        client.fetch_activity("token-safe", term="2026-2", source_id=7, kind="assign")
-    assert captured.value.timed_out is True
-    assert captured.value.upstream_status is None
-
-
-def test_plain_network_error_stays_unavailable_without_a_status():
-    client = _activity_client([_idp(), _moodle_dashboard(), URLError(OSError("reset"))])
-    with pytest.raises(MoodleUnavailable) as captured:
-        client.fetch_activity("token-safe", term="2026-2", source_id=7, kind="assign")
-    assert captured.value.timed_out is False
-    assert captured.value.upstream_status is None
+def test_parser_errors_keep_their_upstream_status_in_the_classification():
+    error = InvalidMoodleResponse("activity_module_shape", details={"upstream_status": 503})
+    assert activities_module._classify_upstream(error) == ("http_503", 503)
+    assert activities_module._classify_upstream(InvalidMoodleResponse("shape")) == (
+        "parser",
+        None,
+    )
 
 
 def test_moodle_unavailable_kwargs_are_optional_and_backwards_compatible():
@@ -2440,13 +2293,8 @@ def test_index_failure_is_reported_with_its_parser_reason_and_no_activity_attemp
     assert summary["failed"] == 1 and summary["failed_activities"] == 0
 
 
-def test_nine_courses_111_activities_before_after_timing_fixture():
-    """Representative fixture (9 courses / 111 activities, fake Moodle latency).
-
-    Records a before/after timing comparison: the legacy sequential capture
-    (max_workers=1) versus the bounded pool (max_workers=4). Both runs must
-    persist identical snapshots; the bounded run must be clearly faster.
-    """
+def test_nine_courses_111_activities_use_course_level_bulk_capture():
+    """The representative workload issues one structured request per course."""
     per_course = [12, 12, 12, 12, 12, 12, 12, 12, 15]
     assert len(per_course) == 9 and sum(per_course) == 111
     courses = [_course(f"c{i}") for i in range(9)]
@@ -2454,37 +2302,48 @@ def test_nine_courses_111_activities_before_after_timing_fixture():
         courses[i]["code"]: [_entry(1000 * i + j) for j in range(count)]
         for i, count in enumerate(per_course)
     }
-    latency = 0.02
 
     def fetch(*, source_id, kind):
-        time.sleep(latency)
-        return {"description": f"detail {source_id}", "attachments": []}
+        raise AssertionError("a per-activity request was attempted")
 
-    sequential_service, _, sequential_logs = _build(courses, index, fetch, max_workers=1)
-    sequential_started = time.monotonic()
-    sequential_result = sequential_service.sync_snapshots(
-        "owner", now=1793188800, snapshots=_Snapshots()
+    service, client, _ = _build(courses, index, fetch, max_workers=4)
+    result = service.sync_snapshots("owner", now=1793188800, snapshots=_Snapshots())
+    assert result["updated"] == 9 and result["failed"] == 0
+    assert len(client.structured_calls) == 9
+    assert client.fetch_calls == []
+
+
+def test_incremental_sync_detects_changes_with_the_mobile_token_not_the_ltpa():
+    class TokenUpdatesClient(_IncrementalClient):
+        def __init__(self, index, fetch) -> None:
+            super().__init__(index, fetch)
+            self.token_update_calls: list[tuple[str, int, int]] = []
+
+        def activity_updates_since(self, token, *, term, course_id, since):
+            raise AssertionError("change detection must not use the UFMG session")
+
+        def activity_updates_since_with_webservice_token(
+            self, *, webservice_token, term, course_id, since
+        ):
+            self.token_update_calls.append((webservice_token, course_id, since))
+            return set(self.changed_ids)
+
+    courses = [_course("poo")]
+    index = {"ELEpoo": [_entry(1), _entry(2)]}
+    service, client, _ = _build(
+        courses,
+        index,
+        lambda *, source_id, kind: {"description": "html", "attachments": []},
+        client_class=TokenUpdatesClient,
     )
-    sequential_seconds = time.monotonic() - sequential_started
+    snapshots = _Snapshots()
+    service.sync_snapshots("owner", now=1_793_188_800, snapshots=snapshots)
+    client.bulk_calls.clear()
+    client.changed_ids = {2}
 
-    bounded_service, _, bounded_logs = _build(courses, index, fetch, max_workers=4)
-    bounded_started = time.monotonic()
-    bounded_result = bounded_service.sync_snapshots("owner", now=1793188800, snapshots=_Snapshots())
-    bounded_seconds = time.monotonic() - bounded_started
+    result = service.sync_snapshots("owner", now=1_793_188_900, snapshots=snapshots)
 
-    assert sequential_result["updated"] == 9 and sequential_result["failed"] == 0
-    assert bounded_result == sequential_result
-    sequential_summary = next(f for e, f in sequential_logs if e == "activity_snapshots_synced")
-    bounded_summary = next(f for e, f in bounded_logs if e == "activity_snapshots_synced")
-    assert sequential_summary["concurrency"] == 1
-    assert bounded_summary["concurrency"] == 4
-    # Recorded before/after comparison (also visible in pytest -s output).
-    print(
-        "snapshot fixture 9 courses/111 activities: "
-        f"sequential={sequential_seconds * 1000:.0f}ms "
-        f"bounded4={bounded_seconds * 1000:.0f}ms "
-        f"speedup={sequential_seconds / bounded_seconds:.2f}x"
-    )
-    # 111 x 20ms sequential is ~2.2s; the bounded pool must stay well under half.
-    assert bounded_seconds < sequential_seconds / 2
-    assert bounded_seconds < latency * 111 / 4 * 3  # generous CI headroom
+    assert result["failed"] == 0
+    ((token, course_id, since),) = client.token_update_calls
+    assert isinstance(token, str) and course_id == 77 and since == 1_793_188_800
+    assert client.bulk_calls == [77]

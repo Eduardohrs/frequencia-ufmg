@@ -1,15 +1,21 @@
 import json
+from typing import Any
 
 import pytest
 from test_main import FakeContext, FakeRequest
 
 import main as function
+from credential_lifetime import LifetimeTrackingUFMGSessionStore
 from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
 from ufmg_session_store import (
     UFMGReauthenticationRequired,
     UFMGSessionStoreUnavailable,
 )
 
+
+def _untracked(store: Any) -> Any:
+    """Unwrap the lifetime-evidence wrapper that sync factories add."""
+    return store._store if isinstance(store, LifetimeTrackingUFMGSessionStore) else store
 
 def _plan(course: str, source: int, term: str = "2026-2") -> dict[str, object]:
     return {"course_id": course, "term": term, "source_id": source}
@@ -174,8 +180,9 @@ def test_batch_factory_reuses_one_cached_session_store(
 
     service = function._moodle_teaching_plan_batch_service({}, "user-1")
 
-    assert isinstance(service._sessions, function.RequestCachedUFMGSessionStore)
-    assert service._sessions._store is values["sessions"]
+    cached = _untracked(service._sessions)
+    assert isinstance(cached, function.RequestCachedUFMGSessionStore)
+    assert cached._store is values["sessions"]
     assert service._client is values["client"]
     assert service._courses == "courses"
     assert service._plans._firestore is values["firestore"]

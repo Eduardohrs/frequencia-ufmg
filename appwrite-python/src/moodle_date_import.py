@@ -11,6 +11,12 @@ from typing import Any, Protocol, cast
 
 from academic_sync_lineage import MOODLE_CALENDAR
 from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
+from moodle_token_store import (
+    MoodleAuthorizationRequired,
+    MoodleTokens,
+    MoodleTokenStoreUnavailable,
+    credential_lifetime_fields,
+)
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
 
@@ -25,6 +31,18 @@ class _Client(Protocol):
     def fetch(
         self, token: str, *, term: str, months: list[tuple[int, int]]
     ) -> list[dict[str, str]]: ...
+
+    def fetch_with_webservice_token(
+        self, token: str, *, term: str, months: list[tuple[int, int]]
+    ) -> list[dict[str, str]]: ...
+
+
+class _Tokens(Protocol):
+    def load(self, user_id: str, *, now: int) -> MoodleTokens | None: ...
+
+    def delete(self, user_id: str) -> None: ...
+
+    def delete_if_webservice_token_matches(self, user_id: str, rejected_token: str) -> bool: ...
 
 
 class _Courses(Protocol):
@@ -45,9 +63,7 @@ class _Dates(Protocol):
 class _CalendarState(Protocol):
     def load(self, term: str) -> dict[str, Any]: ...
 
-    def save(
-        self, term: str, *, fetched_at: int, months: list[tuple[int, int]]
-    ) -> None: ...
+    def save(self, term: str, *, fetched_at: int, months: list[tuple[int, int]]) -> None: ...
 
 
 class MoodleDateImportService:
@@ -59,6 +75,7 @@ class MoodleDateImportService:
         dates: _Dates,
         *,
         calendar_state: _CalendarState | None = None,
+        tokens: _Tokens | None = None,
         telemetry: Telemetry | None = None,
         persistence_workers: int = 1,
     ) -> None:
@@ -69,6 +86,7 @@ class MoodleDateImportService:
         self._courses = courses
         self._dates = dates
         self._calendar_state = calendar_state
+        self._tokens = tokens
         self._telemetry = telemetry
         self._persistence_workers = persistence_workers
 
@@ -79,35 +97,116 @@ class MoodleDateImportService:
         return value if type(value) is int and value > 0 else None
 
     def import_dates(self, user_id: str, *, now: int) -> dict[str, Any]:
-        session = self._sessions.load(user_id, now=now)
-        if session is None:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
         courses = self._courses.list_courses()
         events: list[dict[str, str]] = []
         course_groups = _courses_by_term(courses)
         completed_terms: set[str] = set()
         covered: dict[str, list[tuple[int, int]]] = {}
         failed_sources: list[dict[str, object]] = []
+        mobile_tokens: MoodleTokens | None = None
+        if self._tokens is not None:
+            try:
+                mobile_tokens = self._tokens.load(user_id, now=now)
+            except MoodleAuthorizationRequired:
+                mobile_tokens = None
+            except MoodleTokenStoreUnavailable:
+                _emit(
+                    self._telemetry,
+                    "moodle_mobile_calendar_unavailable",
+                    {"stage": "token_load", "reason": "token_store_unavailable"},
+                )
+
+        session: UFMGSession | None = None
+        session_checked = False
+
+        def load_session() -> UFMGSession:
+            nonlocal session, session_checked
+            if not session_checked:
+                session = self._sessions.load(user_id, now=now)
+                session_checked = True
+            if session is None:
+                raise UFMGReauthenticationRequired("UFMG reauthentication required")
+            return session
+
         for term in sorted(course_groups):
             window = _fetch_window(term, self._last_fetched_at(term))
             covered[term] = window
             try:
                 if window:
-                    fetched = timed_stage(
-                        "moodle_term_calendar",
-                        partial(
-                            self._client.fetch,
-                            session.token,
-                            term=term,
-                            months=window,
-                        ),
-                        telemetry=self._telemetry,
-                        fields={
-                            "term": term,
-                            "months": [[year, month] for year, month in window],
-                            "full_term": window == _term_months(term),
-                        },
-                    )
+                    fetched: list[dict[str, str]] | None = None
+                    if mobile_tokens is not None and mobile_tokens.term == term:
+                        token_fetch = getattr(self._client, "fetch_with_webservice_token", None)
+                        if callable(token_fetch):
+                            try:
+                                fetched = timed_stage(
+                                    "moodle_mobile_term_calendar",
+                                    partial(
+                                        token_fetch,
+                                        mobile_tokens.webservice_token,
+                                        term=term,
+                                        months=window,
+                                    ),
+                                    telemetry=self._telemetry,
+                                    fields={
+                                        "term": term,
+                                        "months": [[year, month] for year, month in window],
+                                        "auth_mode": "saved_moodle_webservice_token",
+                                        "consumer": "academic_dates_and_agenda",
+                                    },
+                                )
+                            except MoodleAuthorizationRequired:
+                                cast(_Tokens, self._tokens).delete_if_webservice_token_matches(
+                                    user_id, mobile_tokens.webservice_token
+                                )
+                                _emit(
+                                    self._telemetry,
+                                    "moodle_mobile_calendar_unavailable",
+                                    {
+                                        "term": term,
+                                        "stage": "calendar_fetch",
+                                        "reason": "token_rejected",
+                                        **credential_lifetime_fields(mobile_tokens, now),
+                                    },
+                                )
+                                mobile_tokens = None
+                            except (InvalidMoodleResponse, MoodleUnavailable) as error:
+                                _emit(
+                                    self._telemetry,
+                                    "moodle_mobile_calendar_unavailable",
+                                    {
+                                        "term": term,
+                                        "stage": "calendar_fetch",
+                                        "reason": error.reason
+                                        if isinstance(error, InvalidMoodleResponse)
+                                        else "moodle_unavailable",
+                                    },
+                                )
+                            else:
+                                _emit(
+                                    self._telemetry,
+                                    "moodle_mobile_calendar_succeeded",
+                                    {
+                                        "term": term,
+                                        "month_count": len(window),
+                                        "event_count": len(fetched),
+                                    },
+                                )
+                    if fetched is None:
+                        active_session = load_session()
+                        fetched = timed_stage(
+                            "moodle_term_calendar",
+                            partial(
+                                self._client.fetch, active_session.token, term=term, months=window
+                            ),
+                            telemetry=self._telemetry,
+                            fields={
+                                "term": term,
+                                "months": [[year, month] for year, month in window],
+                                "full_term": window == _term_months(term),
+                                "auth_mode": "ufmg_sso_session",
+                                "consumer": "academic_dates_and_agenda",
+                            },
+                        )
                     events.extend({**event, "term": term} for event in fetched)
                     if self._calendar_state is not None:
                         self._calendar_state.save(term, fetched_at=now, months=window)
@@ -225,9 +324,7 @@ class MoodleDateImportService:
                         course_id,
                         values,
                         complete=course_id not in unsafe_courses,
-                        covered_months=covered.get(
-                            course["term"], _term_months(course["term"])
-                        ),
+                        covered_months=covered.get(course["term"], _term_months(course["term"])),
                     ),
                     telemetry=self._telemetry,
                     fields=fields,

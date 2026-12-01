@@ -1,9 +1,15 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
 
 from moodle_date_import import MoodleDateImportService, _fetch_window, _matches, _term_months
+from moodle_structured_dates import InvalidMoodleResponse, MoodleUnavailable
+from moodle_token_store import (
+    MoodleAuthorizationRequired,
+    MoodleTokens,
+    MoodleTokenStoreUnavailable,
+)
 from ufmg_session_store import UFMGReauthenticationRequired
 
 
@@ -64,6 +70,43 @@ class _Client:
         if isinstance(self.events, Exception):
             raise self.events
         return self.events
+
+
+class _Tokens:
+    def __init__(self, value: MoodleTokens | None, error: Exception | None = None) -> None:
+        self.value = value
+        self.error = error
+        self.deleted = False
+
+    def load(self, user_id: str, *, now: int) -> MoodleTokens | None:
+        assert user_id == "user"
+        assert now == 123
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def delete(self, user_id: str) -> None:
+        assert user_id == "user"
+        self.deleted = True
+        self.value = None
+
+    def delete_if_webservice_token_matches(self, user_id: str, rejected_token: str) -> bool:
+        assert user_id == "user"
+        if self.value is None or self.value.webservice_token != rejected_token:
+            return False
+        self.deleted = True
+        self.value = None
+        return True
+
+
+def _tokens() -> MoodleTokens:
+    return MoodleTokens(
+        webservice_token="W" * 32,
+        private_token="P" * 32,
+        term="2026-2",
+        first_seen_at=1,
+        expires_at=10_000,
+    )
 
 
 class _Dates:
@@ -137,6 +180,87 @@ def test_import_matches_local_courses_and_reports_unmatched_events() -> None:
         "updated": 0,
         "unchanged": 0,
     }
+
+
+def test_import_uses_saved_moodle_token_without_loading_ufmg_session() -> None:
+    class Client(_Client):
+        def fetch_with_webservice_token(
+            self, token: str, *, term: str, months: list[tuple[int, int]]
+        ) -> list[dict[str, str]]:
+            assert token == "W" * 32
+            assert term == "2026-2"
+            self.months = months
+            return [_event()]
+
+    dates = _Dates()
+    service = MoodleDateImportService(
+        _Sessions(None),
+        Client([]),
+        _Courses(),
+        dates,
+        tokens=_Tokens(_tokens()),
+    )
+    result = service.import_dates("user", now=123)
+    assert result["matched"] == 1
+    assert [
+        (course, [event["source_id"] for event in events]) for course, events in dates.imports
+    ] == [("dcc203", ["910"]), ("la631", [])]
+
+
+def test_import_removes_rejected_mobile_token_and_falls_back_to_ufmg_session() -> None:
+    class Client(_Client):
+        def fetch_with_webservice_token(
+            self, token: str, *, term: str, months: list[tuple[int, int]]
+        ) -> list[dict[str, str]]:
+            raise MoodleAuthorizationRequired("Moodle authorization required")
+
+    tokens = _Tokens(_tokens())
+    dates = _Dates()
+    result = MoodleDateImportService(
+        _Sessions(), Client([_event()]), _Courses(), dates, tokens=tokens
+    ).import_dates("user", now=123)
+    assert result["matched"] == 1
+    assert tokens.deleted is True
+
+
+@pytest.mark.parametrize("failure", [InvalidMoodleResponse(), MoodleUnavailable()])
+def test_import_falls_back_when_mobile_calendar_is_unavailable(failure: Exception) -> None:
+    class Client(_Client):
+        def fetch_with_webservice_token(self, token: str, *, term: str, months):
+            raise failure
+
+    result = MoodleDateImportService(
+        _Sessions(), Client([_event()]), _Courses(), _Dates(), tokens=_Tokens(_tokens())
+    ).import_dates("user", now=123)
+    assert result["matched"] == 1
+
+
+@pytest.mark.parametrize(
+    "token_error", [MoodleAuthorizationRequired(), MoodleTokenStoreUnavailable()]
+)
+def test_import_falls_back_when_token_store_cannot_load(token_error: Exception) -> None:
+    result = MoodleDateImportService(
+        _Sessions(), _Client([_event()]), _Courses(), _Dates(), tokens=_Tokens(None, token_error)
+    ).import_dates("user", now=123)
+    assert result["matched"] == 1
+
+
+def test_import_falls_back_when_saved_token_is_for_another_term() -> None:
+    result = MoodleDateImportService(
+        _Sessions(),
+        _Client([_event()]),
+        _Courses(),
+        _Dates(),
+        tokens=_Tokens(replace(_tokens(), term="2026-1")),
+    ).import_dates("user", now=123)
+    assert result["matched"] == 1
+
+
+def test_import_falls_back_when_client_lacks_webservice_endpoint() -> None:
+    result = MoodleDateImportService(
+        _Sessions(), _Client([_event()]), _Courses(), _Dates(), tokens=_Tokens(_tokens())
+    ).import_dates("user", now=123)
+    assert result["matched"] == 1
 
 
 def test_import_persists_independent_course_dates_with_bounded_workers() -> None:
@@ -449,9 +573,7 @@ def test_import_uses_the_incremental_window_and_persists_the_checkpoint() -> Non
     state = _CalendarState({"last_fetched_at": _ts(2026, 11, 17), "months": [[2026, 10]]})
     client = _Client([_event()])
     dates = _Dates()
-    service = MoodleDateImportService(
-        _Sessions(), client, _Courses(), dates, calendar_state=state
-    )
+    service = MoodleDateImportService(_Sessions(), client, _Courses(), dates, calendar_state=state)
 
     result = service.import_dates("user", now=123)
 
@@ -467,9 +589,7 @@ def test_import_without_checkpoint_fetches_the_full_term_and_saves_it() -> None:
     state = _CalendarState()
     client = _Client([_event()])
     dates = _Dates()
-    service = MoodleDateImportService(
-        _Sessions(), client, _Courses(), dates, calendar_state=state
-    )
+    service = MoodleDateImportService(_Sessions(), client, _Courses(), dates, calendar_state=state)
 
     service.import_dates("user", now=123)
 
@@ -494,9 +614,7 @@ def test_import_skips_the_fetch_when_the_window_is_empty_but_keeps_the_term() ->
     state = _CalendarState({"last_fetched_at": _ts(2027, 3, 1), "months": [[2026, 12]]})
     client = _Client([_event()])
     dates = _Dates()
-    service = MoodleDateImportService(
-        _Sessions(), client, _Courses(), dates, calendar_state=state
-    )
+    service = MoodleDateImportService(_Sessions(), client, _Courses(), dates, calendar_state=state)
 
     result = service.import_dates("user", now=123)
 

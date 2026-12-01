@@ -20,7 +20,7 @@ class _Content(Protocol):
 
 
 class _Capabilities(Protocol):
-    def probe(self, user_id: str, *, now: int) -> dict[str, bool | str]: ...
+    def probe(self, user_id: str, *, now: int) -> dict[str, object]: ...
 
 
 class _SnapshotSync(Protocol):
@@ -76,18 +76,16 @@ class MoodleSyncService:
                     "moodle_content_discovery",
                     lambda: self._content.discover(user_id, now=now),
                 )
-                capabilities_future = pool.submit(
-                    self._probe_capabilities,
-                    user_id,
-                    now,
-                )
                 content = content_future.result()
+                dates = dates_future.result()
                 if on_content_discovered is not None:
                     on_content_discovered(content)
-                # Credential probing may provision the current-term mobile
-                # token.  Snapshots must start only after that write is done;
-                # calendar/content discovery can remain concurrent.
-                capabilities = capabilities_future.result()
+                # Calendar and content reads can both invalidate a revoked
+                # Moodle token. Probe only after they finish so this stage
+                # cannot report support from a token rejected moments later.
+                # A valid saved token makes this a local cache check; a revoked
+                # one is replaced here before snapshots start.
+                capabilities = self._probe_capabilities(user_id, now)
                 snapshot_future: Future[dict[str, object]] | None = None
                 if snapshot_sync is not None:
                     snapshot_future = pool.submit(
@@ -95,7 +93,6 @@ class MoodleSyncService:
                         "moodle_activity_snapshots",
                         lambda: snapshot_sync(user_id, now, content),
                     )
-                dates = dates_future.result()
                 snapshots = self._snapshot_result(snapshot_future)
         else:
             dates = self._timed(
@@ -138,9 +135,7 @@ class MoodleSyncService:
                     else 0
                 ),
                 "failed_courses": (
-                    activity_summary.get("failed", 0)
-                    if isinstance(activity_summary, dict)
-                    else 0
+                    activity_summary.get("failed", 0) if isinstance(activity_summary, dict) else 0
                 ),
                 "deduplication_key": "course_id+source_id+term",
                 "overlaps_calendar_fields": True,
@@ -166,8 +161,8 @@ class MoodleSyncService:
                         },
                         {
                             "name": "moodle_capability_probe",
-                            "depends_on": [],
-                            "parallel_group": "moodle_stages",
+                            "depends_on": ["moodle_date_import", "moodle_content_discovery"],
+                            "parallel_group": "after_moodle_reads",
                         },
                         {
                             "name": "moodle_activity_snapshots",
@@ -186,7 +181,7 @@ class MoodleSyncService:
             "saml_connections": self._connection_count(),
         }
 
-    def _probe_capabilities(self, user_id: str, now: int) -> dict[str, bool | str] | None:
+    def _probe_capabilities(self, user_id: str, now: int) -> dict[str, object] | None:
         try:
             return self._timed(
                 "moodle_capability_probe",

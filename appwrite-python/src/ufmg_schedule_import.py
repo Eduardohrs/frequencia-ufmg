@@ -5,6 +5,7 @@ from typing import Any, Protocol, cast
 
 from frequencia_ufmg.models import PendenciaHorario
 
+from credential_lifetime import record_ufmg_session_success
 from schedule_repository import DestructiveScheduleChange
 from schedule_service import ScheduleOverlap
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
@@ -86,6 +87,7 @@ class UFMGScheduleImportService:
         except UFMGReauthenticationRequired:
             self._sessions.delete(user_id)
             raise
+        record_ufmg_session_success(self._sessions, user_id, session, now=now)
 
         return self.import_enrollments(remote, user_id=user_id)
 

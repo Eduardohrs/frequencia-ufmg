@@ -146,13 +146,28 @@ def test_preview_never_writes_and_apply_is_idempotent() -> None:
     assert len(store.commits) == 1
 
 
-def test_apply_removes_an_untouched_import_outside_the_saved_grade() -> None:
+def test_apply_classifies_an_existing_occurrence_outside_the_saved_grade() -> None:
     store = Store()
     store.documents[("courses", "poo")] = {
         "name": "courses/poo",
         "fields": course_to_firestore(_course()),
     }
     TeachingPlanRepository(store, now=lambda: NOW).save("poo", source_id="1", plan=_plan())
+    store.documents[("courses", "poo", "meetings", "friday-1900")] = {
+        "name": "courses/poo/meetings/friday-1900",
+        "fields": _meeting_to_firestore(
+            {
+                "id": "friday-1900",
+                "weekday": 5,
+                "start_minutes": 1140,
+                "end_minutes": 1240,
+                "lesson_count": 2,
+                "call_count": 1,
+                "created_at": "2026-08-01T12:00:00Z",
+                "updated_at": "2026-08-01T12:00:00Z",
+            }
+        ),
+    }
     store.documents[("courses", "poo", "sessions", "2026-08-10--diario-1900-2040")] = {
         "name": "courses/poo/sessions/2026-08-10--diario-1900-2040",
         "fields": {
@@ -175,8 +190,11 @@ def test_apply_removes_an_untouched_import_outside_the_saved_grade() -> None:
     result = repository.reconcile("poo", apply=True)
 
     assert result["applied"] == 1
-    assert result["changes"][0]["action"] == "remove_session"
-    assert store.deletes[-1] == [("courses", "poo", "sessions", "2026-08-10--diario-1900-2040")]
+    assert result["changes"][0]["action"] == "classify_as_makeup"
+    assert store.deletes == [[]]
+    assert store.documents[("courses", "poo", "sessions", "2026-08-10--diario-1900-2040")][
+        "fields"
+    ]["calendarStatus"] == {"stringValue": "makeup"}
     repeated = repository.reconcile("poo", apply=True)
     assert repeated["applied"] == 0
     assert repeated["outside_schedule"] == 1

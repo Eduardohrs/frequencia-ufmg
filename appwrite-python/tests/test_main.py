@@ -11,6 +11,7 @@ from academic_date_repository import InvalidAcademicDate
 from appwrite_storage import StorageNotProvisioned, StorageUnavailable
 from course_repository import DuplicateCourseCode
 from course_service import InvalidCourse
+from credential_lifetime import LifetimeTrackingUFMGSessionStore
 from firebase_app_check import FirebaseAppIdentity, InvalidAppCheck
 from firebase_identity import InvalidIdentity
 from firestore_rest import (
@@ -40,6 +41,10 @@ from ufmg_session_store import (
     UFMGSessionStoreUnavailable,
 )
 
+
+def _untracked(store: Any) -> Any:
+    """Unwrap the lifetime-evidence wrapper that sync factories add."""
+    return store._store if isinstance(store, LifetimeTrackingUFMGSessionStore) else store
 
 def test_sync_concurrency_environment_falls_back_to_safe_defaults(
     monkeypatch: pytest.MonkeyPatch,
@@ -116,9 +121,10 @@ def test_telemetry_entity_identity_includes_explicit_request_id() -> None:
     first = function._telemetry_entity_id({"request_id": "request-a"})
     second = function._telemetry_entity_id({"request_id": "request-b"})
     assert first != second
-    assert function._telemetry_entity_id(
-        {"course_id": "course-1", "request_id": "request-a"}
-    ) == "course-1:request:request-a"
+    assert (
+        function._telemetry_entity_id({"course_id": "course-1", "request_id": "request-a"})
+        == "course-1:request:request-a"
+    )
 
 
 def test_official_calendar_preview_and_apply_routes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,16 +346,16 @@ def test_moodle_sync_factory_shares_one_client_across_all_remote_stages(
     # One request-cached session wrapper around the raw store, shared by every
     # remote stage of this sync.
     shared_sessions = service._dates._sessions
-    assert shared_sessions._store is sessions
-    assert service._dates._client is client
+    assert _untracked(shared_sessions)._store is sessions
+    assert service._dates._client._client is client
     assert service._dates._courses is courses
     assert service._dates._dates._firestore is firestore
     assert service._content._sessions is shared_sessions
-    assert service._content._client is client
+    assert service._content._client._client is client
     assert service._content._courses is courses
     assert service._content._catalog is catalog
     assert service._capabilities._sessions is shared_sessions
-    assert service._capabilities._client is client
+    assert service._capabilities._client._client is client
     assert service._capabilities._tokens._store is tokens
 
 
@@ -641,10 +647,10 @@ def test_unified_academic_sync_factory_reuses_one_moodle_client(
 
     service = function._unified_academic_sync_service({}, "user")
 
-    assert service._siga._dates._client is client
-    assert service._moodle._dates._client is client
-    assert service._moodle._content._client is client
-    assert service._plans.importer._client is client
+    assert service._siga._siga._dates._client._client is client
+    assert service._moodle._dates._client._client is client
+    assert service._moodle._content._client._client is client
+    assert service._plans.importer._client._client is client
 
 
 def test_ufmg_session_routes_are_authenticated_and_sanitized(
@@ -721,6 +727,62 @@ def test_ufmg_session_routes_are_authenticated_and_sanitized(
         "ufmg_session_connect_succeeded",
         "ufmg_session_disconnect_succeeded",
     ]
+
+
+def test_observed_credential_fields_are_opt_in_to_contract_three() -> None:
+    response_body = {
+        "connected": True,
+        "created_at": 1000,
+        "expires_at": None,
+        "age_seconds": 50,
+        "upstream_expiry_known": False,
+        "reauthentication_required": False,
+        "capabilities": {
+            "credential_first_seen_at": 900,
+            "credential_age_seconds": 100,
+            "credential_expiry_known": False,
+            "credential_expires_at": None,
+        },
+        "moodle": {
+            "capabilities": {
+                "credential_first_seen_at": 800,
+                "credential_age_seconds": 200,
+                "credential_expiry_known": True,
+                "credential_expires_at": 2000,
+            }
+        },
+    }
+
+    legacy = function._respond(
+        FakeContext(
+            FakeRequest(
+                "GET",
+                "/v1/ufmg/session",
+                headers={"x-academic-contract": "2"},
+            )
+        ),
+        response_body,
+    )
+    current = function._respond(
+        FakeContext(
+            FakeRequest(
+                "GET",
+                "/v1/ufmg/session",
+                headers={"x-academic-contract": "3"},
+            )
+        ),
+        response_body,
+    )
+
+    assert legacy["body"] == {
+        "connected": True,
+        "created_at": 1000,
+        "expires_at": None,
+        "reauthentication_required": False,
+        "capabilities": {},
+        "moodle": {"capabilities": {}},
+    }
+    assert current["body"] == response_body
 
 
 def test_ufmg_session_route_returns_authentication_rejection(
@@ -1131,9 +1193,7 @@ def test_moodle_content_discovery_returns_candidates_but_logs_only_counts(
             assert user_id == "user" and now > 0
             return result
 
-    monkeypatch.setattr(
-        function, "_moodle_content_discovery_service", lambda *_, **__: Service()
-    )
+    monkeypatch.setattr(function, "_moodle_content_discovery_service", lambda *_, **__: Service())
     context = FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content"))
 
     body = function.main(context)["body"]
@@ -1270,6 +1330,7 @@ def test_moodle_content_discovery_sanitizes_failures(
         monkeypatch.setattr(
             function, "_moodle_content_discovery_service", lambda *_, **__: Service()
         )
+
     result = function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content")))
     assert result["status"] == status
     assert result["body"] == {"error": error}
@@ -1284,9 +1345,7 @@ def test_moodle_content_discovery_logs_safe_failure_classification(
         def discover(self, *_args: Any, **_kwargs: Any) -> None:
             raise ValueError("private upstream detail")
 
-    monkeypatch.setattr(
-        function, "_moodle_content_discovery_service", lambda *_, **__: Service()
-    )
+    monkeypatch.setattr(function, "_moodle_content_discovery_service", lambda *_, **__: Service())
     context = FakeContext(FakeRequest("POST", "/v1/ufmg/discover/content"))
 
     function.main(context)
@@ -1419,9 +1478,119 @@ def test_moodle_mobile_capability_factory_uses_server_dependencies(
 
     service = function._moodle_mobile_capability_service({})
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
     assert service._tokens is values["tokens"]
+
+
+def test_moodle_token_diagnostics_uses_saved_token_and_returns_safe_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+
+    class Tokens:
+        webservice_token = "T" * 32
+        term = "2026-2"
+
+    class TokenStore:
+        def load(self, user_id: str, *, now: int) -> Tokens:
+            assert user_id == "user-1"
+            assert now > 0
+            return Tokens()
+
+    class Service:
+        def probe_mobile_read_functions(self, **kwargs: object) -> dict[str, object]:
+            assert kwargs["webservice_token"] == "T" * 32
+            assert kwargs["term"] == "2026-2"
+            return {
+                "site_info": {"function": "core_webservice_get_site_info", "ok": True},
+                "enrolled_courses": {
+                    "function": "core_enrol_get_users_courses",
+                    "ok": True,
+                    "course_count": 9,
+                },
+            }
+
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: TokenStore())
+    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: Service())
+    context = FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics"))
+
+    result = function.main(context)
+
+    assert result["status"] == 200
+    assert result["body"]["enrolled_courses"]["course_count"] == 9
+    assert "T" * 32 not in json.dumps(result)
+    assert "T" * 32 not in json.dumps(context.logs)
+    assert json.loads(context.logs[0])["event"] == "moodle_token_diagnostics_completed"
+
+
+def test_moodle_token_diagnostics_requires_auth_and_empty_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejection = {"status": 401}
+    monkeypatch.setattr(function, "_authentication", lambda *_: (None, rejection))
+    assert (
+        function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics")))
+        is rejection
+    )
+
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+    response = function.main(
+        FakeContext(
+            FakeRequest(
+                "POST",
+                "/v1/ufmg/moodle/token-diagnostics",
+                body_json={"function": "arbitrary"},
+            )
+        )
+    )
+    assert response["status"] == 400
+    assert response["body"] == {"error": "moodle_token_diagnostics_rejected"}
+
+
+@pytest.mark.parametrize(
+    ("store_error", "probe_error", "status", "code"),
+    [
+        (None, None, 401, "moodle_authorization_required"),
+        (MoodleAuthorizationRequired(), None, 401, "moodle_authorization_required"),
+        (None, MoodleUnavailable(timed_out=True), 503, "moodle_unavailable"),
+        (None, InvalidMoodleResponse("site_info_rejected"), 502, "moodle_response_invalid"),
+        (MoodleTokenStoreUnavailable(), None, 503, "moodle_token_store_unavailable"),
+    ],
+)
+def test_moodle_token_diagnostics_sanitizes_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    store_error: Exception | None,
+    probe_error: Exception | None,
+    status: int,
+    code: str,
+) -> None:
+    monkeypatch.setattr(function, "_authentication", lambda *_: ("user-1", None))
+
+    class Tokens:
+        webservice_token = "T" * 32
+        term = "2026-2"
+
+    class TokenStore:
+        def load(self, _user_id: str, *, now: int) -> Tokens | None:
+            assert now > 0
+            if store_error:
+                raise store_error
+            return None if store_error is None and probe_error is None else Tokens()
+
+    class Service:
+        def probe_mobile_read_functions(self, **_kwargs: object) -> dict[str, object]:
+            if probe_error:
+                raise probe_error
+            return {}
+
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: TokenStore())
+    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: Service())
+    result = function.main(FakeContext(FakeRequest("POST", "/v1/ufmg/moodle/token-diagnostics")))
+
+    assert result["status"] == status
+    assert result["body"]["error"] == code
+    assert "T" * 32 not in json.dumps(result)
 
 
 def test_moodle_material_files_route_returns_only_direct_file_metadata(
@@ -1484,6 +1653,7 @@ def test_moodle_material_files_route_returns_authentication_rejection(
     ("error", "status", "code"),
     [
         (MoodleAuthorizationRequired(), 401, "moodle_authorization_required"),
+        (UFMGReauthenticationRequired(), 401, "ufmg_reauthentication_required"),
         (MoodleUnavailable(), 503, "moodle_unavailable"),
         (InvalidMoodleResponse("module_file_url"), 502, "moodle_response_invalid"),
         (MoodleTokenStoreUnavailable(), 503, "moodle_token_store_unavailable"),
@@ -1635,7 +1805,7 @@ def test_moodle_diario_plan_factory_uses_server_dependencies(
 
     service = function._moodle_diario_plan_service({})
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
 
 
@@ -1835,7 +2005,7 @@ def test_teaching_plan_import_factory_shares_firestore(
 
     service = function._moodle_teaching_plan_import_service({}, "user-1")
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
     assert service._courses == "courses"
     assert service._plans._firestore is values["firestore"]
@@ -2063,14 +2233,24 @@ def test_moodle_material_files_route_rejects_invalid_bodies(
 def test_moodle_material_service_factory_uses_server_dependencies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    values = {"tokens": object(), "client": object()}
+    values = {"tokens": object(), "sessions": object(), "client": object(), "wrapped": object()}
     monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
-    monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda: values["client"])
+    monkeypatch.setattr(function, "_ufmg_session_store", lambda _headers: values["sessions"])
+    monkeypatch.setattr(
+        function,
+        "MoodleStructuredDatesClient",
+        lambda **_kwargs: values["client"],
+    )
+    monkeypatch.setattr(
+        function,
+        "_moodle_auto_refresh_client",
+        lambda client, sessions, tokens, user_id, telemetry: values["wrapped"],
+    )
 
-    service = function._moodle_material_service({})
+    service = function._moodle_material_service({}, "user-1", telemetry=lambda *_: None)
 
-    assert service._tokens is values["tokens"]
-    assert service._client is values["client"]
+    assert service._tokens._store is values["tokens"]
+    assert service._client is values["wrapped"]
 
 
 def test_moodle_token_store_builds_only_with_complete_secure_configuration(
@@ -2111,28 +2291,31 @@ def test_moodle_content_discovery_factory_uses_server_dependencies(
         "client": object(),
         "courses": object(),
         "catalog": object(),
+        "tokens": object(),
     }
     captured: tuple[object, ...] = ()
+    options: dict[str, object] = {}
     monkeypatch.setattr(function, "_ufmg_session_store", lambda _: values["sessions"])
     monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: values["client"])
     monkeypatch.setattr(function, "_course_repository", lambda *_: values["courses"])
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
+    monkeypatch.setattr(function, "RequestCachedMoodleTokenStore", lambda value: value)
     monkeypatch.setattr(
         function, "_moodle_material_catalog_repository", lambda *_: values["catalog"]
     )
 
     class Service:
         def __init__(self, *dependencies: object, **_: object) -> None:
-            nonlocal captured
+            nonlocal captured, options
             captured = dependencies
+            options = _
 
     monkeypatch.setattr(function, "MoodleContentDiscoveryService", Service)
     assert function._moodle_content_discovery_service({}, "user").__class__ is Service
-    assert captured == (
-        values["sessions"],
-        values["client"],
-        values["courses"],
-        values["catalog"],
-    )
+    assert _untracked(captured[0]) is values["sessions"]
+    assert captured[1]._client is values["client"]
+    assert captured[2:] == (values["courses"], values["catalog"])
+    assert options["tokens"] is values["tokens"]
 
 
 def test_moodle_material_catalog_factory_uses_server_dependencies(
@@ -2262,11 +2445,15 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
         "courses": object(),
         "firestore": object(),
         "dates": object(),
+        "tokens": object(),
     }
     captured: tuple[object, ...] = ()
+    captured_tokens: object = None
     monkeypatch.setattr(function, "_ufmg_session_store", lambda _headers: values["sessions"])
     monkeypatch.setattr(function, "MoodleStructuredDatesClient", lambda **_: values["client"])
     monkeypatch.setattr(function, "_course_repository", lambda *_: values["courses"])
+    monkeypatch.setattr(function, "_moodle_token_store", lambda _headers: values["tokens"])
+    monkeypatch.setattr(function, "RequestCachedMoodleTokenStore", lambda value: value)
     monkeypatch.setattr(function, "_firestore", lambda *_: values["firestore"])
     monkeypatch.setattr(function, "AcademicDateRepository", lambda value: values["dates"])
 
@@ -2276,19 +2463,20 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
             *dependencies: object,
             calendar_state: object = None,
             telemetry: object = None,
-                persistence_workers: int = 1,
+            persistence_workers: int = 1,
+            tokens: object = None,
+            **_: object,
         ) -> None:
-            nonlocal captured
+            nonlocal captured, captured_tokens
             captured = dependencies
+            captured_tokens = tokens
 
     monkeypatch.setattr(function, "MoodleDateImportService", Service)
     assert function._moodle_date_import_service({}, "user").__class__ is Service
-    assert captured == (
-        values["sessions"],
-        values["client"],
-        values["courses"],
-        values["dates"],
-    )
+    assert _untracked(captured[0]) is values["sessions"]
+    assert captured[1]._client is values["client"]
+    assert captured[2:] == (values["courses"], values["dates"])
+    assert captured_tokens is values["tokens"]
 
 
 @pytest.mark.parametrize(
@@ -3279,9 +3467,7 @@ def test_firestore_telemetry_aggregates_without_identifiers(
 
 def test_firestore_telemetry_forwards_each_dependency_event_with_sequence():
     events: list[tuple[str, dict[str, object]]] = []
-    metrics = function._RequestMetrics(
-        lambda event, fields: events.append((event, dict(fields)))
-    )
+    metrics = function._RequestMetrics(lambda event, fields: events.append((event, dict(fields))))
 
     metrics.record(
         "firestore_request_completed",
@@ -4638,3 +4824,36 @@ def test_registration_draft_delete_storage_failure_is_503(
     result = function.main(FakeContext(FakeRequest("DELETE", "/v1/registration/drafts/draft-1")))
     assert result["status"] == 503
     assert result["body"]["error"] == "draft_store_unavailable"
+
+
+def test_respond_hides_makeup_plan_changes_from_installed_clients() -> None:
+    change = {
+        "action": "create_makeup",
+        "occurrence_key": "2026-11-23T15:00-16:40",
+        "date": "2026-11-23",
+        "starts_at": "15:00",
+        "ends_at": "16:40",
+        "subject": "Prova substitutiva",
+    }
+    kept = {**change, "action": "excluded", "reason": "unsupported_lesson_count"}
+    body = {
+        "status": "succeeded",
+        "result": {
+            "exceptions": [
+                {
+                    "course_code": "ELE065",
+                    "changes": [change, kept, {**change, "action": "classify_as_makeup"}],
+                },
+                {"course_code": "ESA019", "changes": []},
+            ]
+        },
+    }
+    for contract in (None, "2", "3"):
+        headers = {} if contract is None else {"x-academic-contract": contract}
+        context = FakeContext(FakeRequest("GET", "/v1/ufmg/sync/job", headers=headers))
+        response = function._respond(context, body)
+        assert response["body"]["result"]["exceptions"][0]["changes"] == [kept]
+        assert response["body"]["result"]["exceptions"][1]["changes"] == []
+    contract_4 = {"x-academic-contract": "4"}
+    context = FakeContext(FakeRequest("GET", "/v1/ufmg/sync/job", headers=contract_4))
+    assert len(function._respond(context, body)["body"]["result"]["exceptions"][0]["changes"]) == 3

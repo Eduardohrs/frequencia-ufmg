@@ -963,3 +963,42 @@ def test_unavailable_deferred_plan_keeps_review_warning_and_other_courses_contin
     assert result["teaching_plans"]["review_required"] == 1
     assert result["exceptions"][0]["course_code"] == "ELE028"
     assert reconciler.calls == [("mat001", False)]
+
+
+def test_background_sync_defers_plans_without_a_ufmg_session() -> None:
+    from ufmg_session_store import UFMGReauthenticationRequired
+
+    events: list[tuple[str, dict[str, object]]] = []
+    courses = [_course(), _course("MAT001")]
+    plans = _Plans({"ele028": UFMGReauthenticationRequired("UFMG reauthentication required")})
+    service = UnifiedAcademicSyncService(
+        _Siga(),
+        _Moodle(courses),
+        plans,
+        _Reconciler({"mat001": _preview()}),
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        ufmg_session_optional=True,
+    )
+
+    result = service.sync("user", now=42)
+
+    assert result["teaching_plans"]["unchanged"] >= 1
+    assert result["exceptions"] == []
+    deferred = [fields for event, fields in events if event == "teaching_plan_deferred"]
+    assert deferred == [
+        {
+            "course_id": "ele028",
+            "course_code": "ELE028",
+            "reason": "ufmg_session_required",
+            "preserved_existing_data": True,
+        }
+    ]
+
+    strict = UnifiedAcademicSyncService(
+        _Siga(),
+        _Moodle(courses),
+        _Plans({"ele028": UFMGReauthenticationRequired("UFMG reauthentication required")}),
+        _Reconciler({"mat001": _preview()}),
+    )
+    with pytest.raises(UFMGReauthenticationRequired):
+        strict.sync("user", now=42)

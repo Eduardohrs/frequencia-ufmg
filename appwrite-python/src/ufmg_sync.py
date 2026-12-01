@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from academic_sync_lineage import SIGA_ENROLLMENT
+from credential_lifetime import record_ufmg_session_success
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
 
@@ -86,6 +87,7 @@ class UFMGSyncService:
         except UFMGReauthenticationRequired:
             self._sessions.delete(user_id)
             raise
+        record_ufmg_session_success(self._sessions, user_id, session, now=now)
 
         checked_at = self._clock().astimezone(UTC)
         course_result = self._timed(

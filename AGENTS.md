@@ -6,7 +6,7 @@ Eduardo owns merge decisions, and an explicit request in the current conversatio
 
 ### Authentication evidence gate
 - Before changing code or opening a PR for an integration that depends on a live authenticated external system, obtain and record evidence from that authenticated session first (network/API capture, response contract, or equivalent server-side trace).
-- If authentication, browser access, or required telemetry is unavailable, stop at investigation and ask Eduardo for the smallest explicit authorization or login action needed. Do not replace missing evidence with guesses, synthetic responses, or a large speculative implementation.
+- If one endpoint or role is denied, record that exact result and continue through other currently available, user-authorized routes; do not treat one closed path as proof that the integration is impossible, and do not request administrator access when a student-level route can answer the question. Stop only if no available authorized route can provide the needed live evidence, then ask Eduardo for the smallest missing action. Do not replace missing evidence with guesses, synthetic responses, or a large speculative implementation.
 - Treat a successful local/mock test as insufficient evidence for a Moodle/UFMG integration change; keep live-session evidence separate from local and production evidence.
 
 ### Evidence and scope

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial
 from mimetypes import guess_type
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from time import monotonic
 from typing import Any, Protocol, cast
 
@@ -34,9 +34,7 @@ from ufmg_session_store import (
     UFMGSession,
 )
 
-# HTML enrichment is the measured slow path for quiz snapshots.  Eight is the
-# existing hard cap and keeps the pool bounded while halving the number of
-# waves for the observed 11-page fallback; deployments can lower it through
+# Keep activity snapshot work bounded; deployments can lower this through
 # ``MOODLE_ACTIVITY_SNAPSHOT_CONCURRENCY`` if Moodle rate-limits the account.
 DEFAULT_ACTIVITY_SNAPSHOT_CONCURRENCY = 8
 MIN_ACTIVITY_SNAPSHOT_CONCURRENCY = 1
@@ -58,7 +56,7 @@ class CourseMoodleNotLinked(ValueError):
 
 
 class ActivitySnapshotCaptureFailed(Exception):
-    """Some activity detail pages failed; the previous valid snapshot is retained."""
+    """Structured Moodle capture was incomplete; the previous snapshot is retained."""
 
     def __init__(
         self,
@@ -70,7 +68,7 @@ class ActivitySnapshotCaptureFailed(Exception):
         self.failed_count = failed_count
         self.first_reason = first_reason
         self.metrics = metrics or {}
-        super().__init__(f"{failed_count} activity detail page(s) failed ({first_reason})")
+        super().__init__(f"{failed_count} activity detail(s) unavailable ({first_reason})")
 
 
 def _bounded_status(value: object) -> int | None:
@@ -114,6 +112,25 @@ def _validate_previous(previous: object, term: str) -> dict[str, Any] | None:
     if not isinstance(activities, list) or any(not isinstance(item, dict) for item in activities):
         return None
     return previous
+
+
+class _LazyUFMGSession:
+    """Load the saved UFMG session on first use of its token, at most once."""
+
+    def __init__(self, sessions: Any, user_id: str, now: int) -> None:
+        self._sessions = sessions
+        self._user_id = user_id
+        self._now = now
+        self._session: UFMGSession | None = None
+
+    @property
+    def token(self) -> str:
+        if self._session is None:
+            session = self._sessions.load(self._user_id, now=self._now)
+            if session is None:
+                raise UFMGReauthenticationRequired("UFMG reauthentication required")
+            self._session = session
+        return self._session.token
 
 
 def _snapshot_by_source(previous: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -167,8 +184,8 @@ def _detail_can_be_reused(
     description therefore needs a bounded retry window; otherwise it would
     remain empty forever after the activity opens.  Submission status is also
     user-specific: for group assignments, a teammate's submission may not be
-    reported by the current-user change feed.  Bound assignment reuse so that
-    the next refresh eventually reads the activity page again.
+    reported by the current-user change feed. Bound assignment reuse so the
+    next refresh eventually re-reads the structured student-status endpoint.
     """
 
     if not _detail_is_complete(activity):
@@ -186,15 +203,17 @@ def _detail_can_be_reused(
     return now - snapshot_epoch < EMPTY_DESCRIPTION_RECHECK_SECONDS
 
 
-def _bulk_detail_needs_html_fallback(detail: dict[str, Any]) -> bool:
-    """Reject bulk payloads that omit fields needed by the offline snapshot.
+def _bulk_detail_has_missing_required_fields(
+    detail: dict[str, Any], *, kind: str | None = None
+) -> bool:
+    """Reject explicit invalid/incomplete structured payloads.
 
-    ``core_course_get_contents`` does not expose the current student's
-    submission state.  That is an honest ``unknown`` value, not a reason to
-    request one HTML page per activity.  Description and attachment omissions
-    still fall back because those fields are part of the saved offline
-    activity contract.  Test doubles from older callers omit the flags and
-    remain compatible.
+    Optional empty fields are normalized as empty by the API adapters, so a
+    ``False`` provenance flag means the adapter detected an incomplete
+    response. When ``kind`` is an assignment, the student-specific submission
+    state is also required; it comes from ``mod_assign_get_submission_status``
+    and is never replaced by an activity HTML page. Test doubles from older
+    callers omit the flags and remain compatible.
     """
 
     return any(
@@ -203,7 +222,7 @@ def _bulk_detail_needs_html_fallback(detail: dict[str, Any]) -> bool:
             "_bulk_description_present",
             "_bulk_attachments_present",
         )
-    )
+    ) or (kind == "assign" and detail.get("_bulk_submission_complete") is False)
 
 
 def _module_prefetch_covers_activities(
@@ -214,7 +233,11 @@ def _module_prefetch_covers_activities(
     details: dict[tuple[int, str], dict[str, dict[str, object]]],
     kinds: set[str],
 ) -> bool:
-    """Use the type-specific batch as the sole detail source when complete."""
+    """Use the type-specific batch as the sole detail source when complete.
+
+    Submission state is enriched later in the module stage, so only the
+    course-independent description and attachment fields are checked here.
+    """
     if not positions:
         return False
     for position in positions:
@@ -227,7 +250,7 @@ def _module_prefetch_covers_activities(
         except InvalidMoodleResponse:
             return False
         detail = details.get((owner, kind), {}).get(str(entry.get("source_id")))
-        if not isinstance(detail, dict) or _bulk_detail_needs_html_fallback(detail):
+        if not isinstance(detail, dict) or _bulk_detail_has_missing_required_fields(detail):
             return False
     return True
 
@@ -236,75 +259,6 @@ def _clean_bulk_detail(detail: dict[str, Any]) -> dict[str, Any]:
     """Remove parser-only provenance flags before persisting a snapshot."""
 
     return {key: value for key, value in detail.items() if not key.startswith("_bulk_")}
-
-
-def _merge_activity_details(structured: dict[str, Any], html: dict[str, Any]) -> dict[str, Any]:
-    """Fill structured bulk gaps from HTML without erasing known values."""
-
-    merged = {**structured, **html}
-    for key in ("description", "dates_text", "attachments"):
-        if not html.get(key) and structured.get(key):
-            merged[key] = structured[key]
-    merged["has_due_date"] = bool(structured.get("has_due_date")) or bool(html.get("has_due_date"))
-    return merged
-
-
-def _clean_activity_detail(detail: dict[str, Any]) -> dict[str, Any]:
-    """Remove bulk and HTML diagnostic fields before persisting a snapshot."""
-
-    return {
-        key: value
-        for key, value in detail.items()
-        if not key.startswith("_bulk_") and not key.startswith("_html_")
-    }
-
-
-def _html_detail_quality(detail: dict[str, Any]) -> dict[str, object]:
-    """Classify what an HTML fallback actually returned.
-
-    Empty optional content is evidence about the page, not a transport failure.
-    The distinction is kept in telemetry and never changes the snapshot schema.
-    """
-
-    description = detail.get("description")
-    attachments = detail.get("attachments")
-    description_chars = detail.get("_html_description_chars")
-    if type(description_chars) is not int or description_chars < 0:
-        description_chars = len(description.strip()) if isinstance(description, str) else 0
-    attachment_count = detail.get("_html_attachment_count")
-    if type(attachment_count) is not int or attachment_count < 0:
-        attachment_count = len(attachments) if isinstance(attachments, list) else 0
-    raw_empty = detail.get("_html_empty_fields")
-    if isinstance(raw_empty, list) and all(isinstance(item, str) for item in raw_empty):
-        empty_fields = [item for item in ("description", "attachments") if item in raw_empty]
-        metadata_source = "client"
-    else:
-        empty_fields = []
-        if description_chars == 0:
-            empty_fields.append("description")
-        if attachment_count == 0:
-            empty_fields.append("attachments")
-        metadata_source = "derived"
-    outcome = "complete"
-    if len(empty_fields) == 2:
-        outcome = "empty_fields"
-    elif empty_fields:
-        outcome = "partial"
-    response_status = detail.get("_html_response_status")
-    if type(response_status) is not int or not 100 <= response_status <= 599:
-        response_status = 200
-    response_bytes = detail.get("_html_response_bytes")
-    if type(response_bytes) is not int or response_bytes < 0:
-        response_bytes = None
-    return {
-        "response_status": response_status,
-        "response_bytes": response_bytes,
-        "description_chars": description_chars,
-        "attachment_count": attachment_count,
-        "empty_fields": empty_fields,
-        "outcome": outcome,
-        "metadata_source": metadata_source,
-    }
 
 
 def _entry_moodle_course_id(entry: dict[str, Any], default: object) -> int:
@@ -337,10 +291,10 @@ def _merge_metric_map(target: dict[str, int], result: dict[str, object], key: st
         target[name] = target.get(name, 0) + count
 
 
-def _count_fallback(
+def _count_structured_failure(
     by_kind: dict[str, int], by_reason: dict[str, int], kind: str, reason: str
 ) -> None:
-    """Classify one HTML fallback so the run summary stays evidence-based."""
+    """Classify one structured capture failure for the run summary."""
     by_kind[kind] = by_kind.get(kind, 0) + 1
     by_reason[reason] = by_reason.get(reason, 0) + 1
 
@@ -372,9 +326,6 @@ class CourseActivityService:
         self._update_workers = update_workers
         self._catalog_reads = 0
         self._catalog_reads_lock = Lock()
-        # Course workers each own a small activity pool. Share this limiter so
-        # their HTML fallbacks cannot multiply the Moodle request budget.
-        self._html_fallback_slots = BoundedSemaphore(self._max_workers)
 
     def _source(
         self,
@@ -382,7 +333,7 @@ class CourseActivityService:
         course_id: str,
         now: int,
         discovered: dict[str, dict[str, object]] | None = None,
-    ) -> tuple[dict[str, Any], UFMGSession, int]:
+    ) -> tuple[dict[str, Any], "_LazyUFMGSession", int]:
         course = self._courses.get_course(course_id)
         entry: dict[str, object] | None = None
         if discovered is not None:
@@ -402,10 +353,12 @@ class CourseActivityService:
             or entry.get("moodle_course_id") is None
         ):
             raise CourseMoodleNotLinked("course Moodle link unavailable")
-        session = self._sessions.load(user_id, now=now)
-        if session is None:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
-        return course, session, int(str(entry["moodle_course_id"]))
+        # Loaded only if a step really needs the UFMG SSO session (activity
+        # index without shared discovery, or change detection without a
+        # mobile token). Token-only syncs keep working after the LTPA expires.
+        return course, _LazyUFMGSession(self._sessions, user_id, now), int(
+            str(entry["moodle_course_id"])
+        )
 
     def sync_snapshots(
         self,
@@ -423,26 +376,21 @@ class CourseActivityService:
         bulk_activities = 0
         bulk_submission_unknown = 0
         bulk_detail_gaps = 0
-        bulk_fallbacks = 0
-        html_activities = 0
+        structured_detail_failures = 0
         module_bulk_activities = 0
         module_bulk_calls = 0
         module_bulk_failures = 0
         submission_bulk_calls = 0
         submission_bulk_failures = 0
         submission_bulk_statuses = 0
-        html_skipped = 0
         updates_checked = 0
         updates_changed = 0
         activity_entries_seen = 0
         fallback_by_kind: dict[str, int] = {}
         fallback_reasons: dict[str, int] = {}
-        html_quality_counts: dict[str, int] = {}
-        html_empty_field_counts: dict[str, int] = {}
         failed: list[dict[str, object]] = []
         pending_snapshots: list[tuple[str, dict[str, Any]]] = []
         pending_policy_updates: list[tuple[str, str, dict[str, Any]]] = []
-        module_bulk_capabilities: dict[str, bool] = {}
         courses = self._courses.list_courses()
         discovered_map = (
             {
@@ -581,11 +529,34 @@ class CourseActivityService:
                             module_bulk_prefetched.setdefault(course_key, {})[source_id] = detail
                 module_bulk_calls = len(module_bulk_prefetched_kinds)
 
+        def add_capture_metrics(result: dict[str, object]) -> None:
+            """Accumulate one course's capture metrics; caller holds summary_lock."""
+            nonlocal reused_activities, bulk_activities, bulk_submission_unknown
+            nonlocal bulk_detail_gaps, structured_detail_failures
+            nonlocal module_bulk_activities, module_bulk_calls, module_bulk_failures
+            nonlocal submission_bulk_calls, submission_bulk_failures
+            nonlocal submission_bulk_statuses, updates_checked, updates_changed
+            reused_activities += _metric(result, "reused_count")
+            bulk_activities += _metric(result, "bulk_count")
+            bulk_submission_unknown += _metric(result, "bulk_submission_unknown")
+            bulk_detail_gaps += _metric(result, "bulk_detail_gaps")
+            structured_detail_failures += _metric(result, "structured_detail_failures")
+            module_bulk_activities += _metric(result, "module_bulk_count")
+            module_bulk_calls += _metric(result, "module_bulk_calls")
+            module_bulk_failures += _metric(result, "module_bulk_failures")
+            submission_bulk_calls += _metric(result, "submission_bulk_calls")
+            submission_bulk_failures += _metric(result, "submission_bulk_failures")
+            submission_bulk_statuses += _metric(result, "submission_bulk_statuses")
+            updates_checked += _metric(result, "updates_checked")
+            updates_changed += _metric(result, "updates_changed")
+            _merge_metric_map(fallback_by_kind, result, "fallback_by_kind")
+            _merge_metric_map(fallback_reasons, result, "fallback_reasons")
+
         def sync_course(course: dict[str, Any]) -> None:
             nonlocal updated, reused_total, failed_activities, policy_state_reads
             nonlocal activity_entries_seen, reused_activities, bulk_activities
-            nonlocal bulk_submission_unknown, bulk_detail_gaps, bulk_fallbacks
-            nonlocal html_activities, html_skipped, module_bulk_activities
+            nonlocal bulk_submission_unknown, bulk_detail_gaps
+            nonlocal structured_detail_failures, module_bulk_activities
             nonlocal module_bulk_calls, module_bulk_failures, submission_bulk_calls
             nonlocal submission_bulk_failures, submission_bulk_statuses
             nonlocal updates_checked, updates_changed
@@ -628,10 +599,8 @@ class CourseActivityService:
                     now,
                     snapshots,
                     mobile_tokens=mobile_tokens,
-                    module_bulk_capabilities=module_bulk_capabilities,
                     module_bulk_prefetched=module_bulk_prefetched,
                     module_bulk_prefetched_kinds=module_bulk_prefetched_kinds,
-                    html_fallback_slots=self._html_fallback_slots,
                     pending_saves=course_pending_snapshots,
                     previous_snapshot=previous_snapshot,
                     discovered=discovered_map,
@@ -665,37 +634,7 @@ class CourseActivityService:
                         updated += 1
                         if capture_result is not None:
                             activity_entries_seen += _metric(capture_result, "activity_count")
-                            reused_activities += _metric(capture_result, "reused_count")
-                            bulk_activities += _metric(capture_result, "bulk_count")
-                            bulk_submission_unknown += _metric(
-                                capture_result, "bulk_submission_unknown"
-                            )
-                            bulk_detail_gaps += _metric(capture_result, "bulk_detail_gaps")
-                            bulk_fallbacks += _metric(capture_result, "bulk_fallbacks")
-                            html_activities += _metric(capture_result, "html_count")
-                            html_skipped += _metric(capture_result, "html_skipped_count")
-                            module_bulk_activities += _metric(capture_result, "module_bulk_count")
-                            module_bulk_calls += _metric(capture_result, "module_bulk_calls")
-                            module_bulk_failures += _metric(capture_result, "module_bulk_failures")
-                            submission_bulk_calls += _metric(
-                                capture_result, "submission_bulk_calls"
-                            )
-                            submission_bulk_failures += _metric(
-                                capture_result, "submission_bulk_failures"
-                            )
-                            submission_bulk_statuses += _metric(
-                                capture_result, "submission_bulk_statuses"
-                            )
-                            updates_checked += _metric(capture_result, "updates_checked")
-                            updates_changed += _metric(capture_result, "updates_changed")
-                            _merge_metric_map(fallback_by_kind, capture_result, "fallback_by_kind")
-                            _merge_metric_map(fallback_reasons, capture_result, "fallback_reasons")
-                            _merge_metric_map(
-                                html_quality_counts, capture_result, "html_quality_counts"
-                            )
-                            _merge_metric_map(
-                                html_empty_field_counts, capture_result, "html_empty_field_counts"
-                            )
+                            add_capture_metrics(capture_result)
                 _emit(
                     self._telemetry,
                     "activity_snapshot_course_decision",
@@ -715,10 +654,9 @@ class CourseActivityService:
                     if isinstance(error, ActivitySnapshotCaptureFailed):
                         reason = error.first_reason
                         failed_activities += error.failed_count
-                        _merge_metric_map(html_quality_counts, error.metrics, "html_quality_counts")
-                        _merge_metric_map(
-                            html_empty_field_counts, error.metrics, "html_empty_field_counts"
-                        )
+                        # Structured calls made before the course failed still
+                        # count toward the run's request and failure totals.
+                        add_capture_metrics(error.metrics)
                     elif isinstance(error, InvalidMoodleResponse):
                         reason = error.reason
                     else:
@@ -830,13 +768,16 @@ class CourseActivityService:
                 "failed": len(failed),
                 **({"reused": reused_total} if self._policy is not None else {}),
                 "failed_activities": failed_activities,
+                "structured_detail_failures": structured_detail_failures,
                 "reused_activities": reused_activities,
                 "bulk_activities": bulk_activities,
                 "bulk_submission_unknown": bulk_submission_unknown,
                 "bulk_detail_gaps": bulk_detail_gaps,
-                "bulk_fallbacks": bulk_fallbacks,
-                "html_activities": html_activities,
-                "html_skipped_count": html_skipped,
+                # Kept at zero for dashboard compatibility: activity details
+                # no longer have an HTML fallback.
+                "bulk_fallbacks": 0,
+                "html_activities": 0,
+                "html_skipped_count": 0,
                 "module_bulk_activities": module_bulk_activities,
                 "module_bulk_calls": module_bulk_calls,
                 "module_bulk_batched_calls": len(module_bulk_prefetched_kinds),
@@ -849,8 +790,6 @@ class CourseActivityService:
                 "activity_entries_seen": activity_entries_seen,
                 "fallback_by_kind": fallback_by_kind,
                 "fallback_reasons": fallback_reasons,
-                "html_quality_counts": html_quality_counts,
-                "html_empty_field_counts": html_empty_field_counts,
                 "concurrency": self._max_workers,
                 "course_concurrency": course_workers,
                 "duration_ms": round((monotonic() - started) * 1000),
@@ -871,13 +810,11 @@ class CourseActivityService:
         snapshots: ActivitySnapshotRepository,
         *,
         mobile_tokens: object | None = None,
-        module_bulk_capabilities: dict[str, bool] | None = None,
         pending_saves: list[tuple[str, dict[str, Any]]] | None = None,
         previous_snapshot: Any = _PREVIOUS_UNSET,
         discovered: dict[str, dict[str, object]] | None = None,
         module_bulk_prefetched: dict[tuple[int, str], dict[str, dict[str, object]]] | None = None,
         module_bulk_prefetched_kinds: set[str] | None = None,
-        html_fallback_slots: BoundedSemaphore | None = None,
     ) -> dict[str, object]:
         course_id = course["id"]
         fields = {"course_id": course_id, "course_code": course["code"], "term": course["term"]}
@@ -938,13 +875,34 @@ class CourseActivityService:
                     changed_by_course: dict[int, set[int]] = {}
                     update_course_ids = sorted(set(course_by_position.values()))
 
+                    token_updates = getattr(
+                        self._client, "activity_updates_since_with_webservice_token", None
+                    )
+                    update_token = (
+                        getattr(mobile_tokens, "webservice_token", None)
+                        if mobile_tokens is not None
+                        and getattr(mobile_tokens, "term", None) == course["term"]
+                        else None
+                    )
+
                     def fetch_updates(moodle_course_id: int) -> tuple[int, set[int]]:
-                        changed_ids = self._client.activity_updates_since(
-                            session.token,
-                            term=course["term"],
-                            course_id=moodle_course_id,
-                            since=since,
-                        )
+                        # Prefer the mobile web-service token: it needs no UFMG
+                        # SSO session, so change detection keeps working after
+                        # the LTPA expires and skips the SAML Moodle login.
+                        if callable(token_updates) and isinstance(update_token, str):
+                            changed_ids = token_updates(
+                                webservice_token=update_token,
+                                term=course["term"],
+                                course_id=moodle_course_id,
+                                since=since,
+                            )
+                        else:
+                            changed_ids = self._client.activity_updates_since(
+                                session.token,
+                                term=course["term"],
+                                course_id=moodle_course_id,
+                                since=since,
+                            )
                         if not isinstance(changed_ids, set) or not all(
                             type(value) is int for value in changed_ids
                         ):
@@ -1000,21 +958,17 @@ class CourseActivityService:
         bulk_count = 0
         bulk_submission_unknown = 0
         bulk_detail_gaps = 0
-        bulk_fallbacks = 0
         module_bulk_count = 0
         module_bulk_calls = 0
         module_bulk_failures = 0
         submission_bulk_calls = 0
         submission_bulk_failures = 0
         submission_bulk_statuses = 0
-        html_skipped = 0
-        html_positions = set(changed_positions)
-        html_fallback_reasons: dict[int, str] = {
+        unresolved_positions = set(changed_positions)
+        structured_failure_reasons: dict[int, str] = {
             position: "no_structured_detail" for position in changed_positions
         }
         bulk_gap_fields: dict[int, list[str]] = {}
-        html_quality_counts: dict[str, int] = {}
-        html_empty_field_counts: dict[str, int] = {}
         bulk_method = getattr(self._client, "fetch_course_activity_bulk", None)
         bulk_details_complete = getattr(self._client, "bulk_activity_details_complete", True)
         module_batch_complete = _module_prefetch_covers_activities(
@@ -1086,7 +1040,7 @@ class CourseActivityService:
                             if not isinstance(detail, dict):
                                 bulk_detail_gaps += 1
                                 reason = "activity_missing_from_bulk_response"
-                                html_fallback_reasons[position] = reason
+                                structured_failure_reasons[position] = reason
                                 bulk_gap_fields[position] = ["activity"]
                                 _emit(
                                     self._telemetry,
@@ -1097,21 +1051,25 @@ class CourseActivityService:
                                         "kind": entry["kind"],
                                         "reason": reason,
                                         "missing_fields": ["activity"],
-                                        "resolution_stage": "awaiting_module_bulk_or_html",
+                                        "resolution_stage": "awaiting_module_bulk",
                                     },
                                 )
                                 continue
-                            if _bulk_detail_needs_html_fallback(detail):
+                            if _bulk_detail_has_missing_required_fields(
+                                detail, kind=str(entry["kind"])
+                            ):
                                 bulk_detail_gaps += 1
                                 reason = "missing_bulk_fields"
-                                html_fallback_reasons[position] = reason
+                                structured_failure_reasons[position] = reason
                                 missing_fields = [
                                     field
                                     for field, flag in (
                                         ("description", "_bulk_description_present"),
                                         ("attachments", "_bulk_attachments_present"),
+                                        ("submission_state", "_bulk_submission_complete"),
                                     )
                                     if detail.get(flag) is False
+                                    and (field != "submission_state" or entry["kind"] == "assign")
                                 ]
                                 bulk_gap_fields[position] = missing_fields
                                 _emit(
@@ -1123,7 +1081,7 @@ class CourseActivityService:
                                         "kind": entry["kind"],
                                         "reason": reason,
                                         "missing_fields": missing_fields,
-                                        "resolution_stage": "awaiting_module_bulk_or_html",
+                                        "resolution_stage": "awaiting_module_bulk",
                                     },
                                 )
                                 continue
@@ -1134,14 +1092,14 @@ class CourseActivityService:
                                 "files": [],
                                 "term": course["term"],
                             }
-                            html_positions.discard(position)
+                            unresolved_positions.discard(position)
                             bulk_count += 1
                             bulk_submission_unknown += int(
                                 clean_detail.get("submission_state") == "unknown"
                             )
                 except Exception as error:
-                    for position in html_positions:
-                        html_fallback_reasons[position] = "bulk_unavailable"
+                    for position in unresolved_positions:
+                        structured_failure_reasons[position] = "bulk_unavailable"
                     _emit(
                         self._telemetry,
                         "moodle_activity_bulk_unavailable",
@@ -1154,7 +1112,7 @@ class CourseActivityService:
                     )
         elif changed_positions and callable(bulk_method) and bulk_details_complete is False:
             for position in changed_positions:
-                html_fallback_reasons[position] = "bulk_skipped_incomplete"
+                structured_failure_reasons[position] = "bulk_skipped_incomplete"
             _emit(
                 self._telemetry,
                 "moodle_activity_bulk_skipped",
@@ -1167,7 +1125,7 @@ class CourseActivityService:
 
         module_bulk_method = getattr(self._client, "fetch_course_activity_module_bulk", None)
         if (
-            html_positions
+            unresolved_positions
             and callable(module_bulk_method)
             and mobile_tokens is not None
             and getattr(mobile_tokens, "term", None) == course["term"]
@@ -1176,7 +1134,7 @@ class CourseActivityService:
             private_token = getattr(mobile_tokens, "private_token", None)
             if isinstance(webservice_token, str) and isinstance(private_token, str):
                 positions_by_module: dict[tuple[int, str], set[int]] = {}
-                for position in html_positions:
+                for position in unresolved_positions:
                     entry = entries[position]
                     key = (
                         _entry_moodle_course_id(entry, index["moodle_course_id"]),
@@ -1186,31 +1144,13 @@ class CourseActivityService:
                 for (moodle_course_id, kind), positions in sorted(positions_by_module.items()):
                     if kind not in {"assign", "quiz"}:
                         continue
-                    capability_known_unsupported = (
-                        module_bulk_capabilities is not None
-                        and module_bulk_capabilities.get(kind) is False
-                    )
-                    if capability_known_unsupported:
-                        for position in positions:
-                            html_fallback_reasons[position] = "module_bulk_unsupported"
-                        _emit(
-                            self._telemetry,
-                            "moodle_activity_module_bulk_skipped",
-                            {
-                                **fields,
-                                "moodle_course_id": moodle_course_id,
-                                "kind": kind,
-                                "reason": "unsupported_for_sync",
-                                "activity_count": len(positions),
-                            },
-                        )
-                        continue
                     prefetched_kind = (
                         module_bulk_prefetched_kinds is not None
                         and kind in module_bulk_prefetched_kinds
                     )
                     if not prefetched_kind:
                         module_bulk_calls += 1
+                    submission_failures: set[int] = set()
                     try:
                         module_details = (
                             (module_bulk_prefetched or {}).get((moodle_course_id, kind), {})
@@ -1280,6 +1220,7 @@ class CourseActivityService:
                                             "assignment_submission_failure_shape"
                                         )
                                     submission_bulk_failures += len(failed_assignment_ids)
+                                    submission_failures.update(failed_assignment_ids)
                                     for source_id, detail in list(module_details.items()):
                                         if not isinstance(detail, dict):
                                             continue
@@ -1301,6 +1242,7 @@ class CourseActivityService:
                                     )
                                 except Exception as error:
                                     submission_bulk_failures += 1
+                                    submission_failures.update(assignment_ids)
                                     _emit(
                                         self._telemetry,
                                         "moodle_activity_submission_bulk_unavailable",
@@ -1315,7 +1257,7 @@ class CourseActivityService:
                     except Exception as error:
                         module_bulk_failures += 1
                         for position in positions:
-                            html_fallback_reasons[position] = "module_bulk_unavailable"
+                            structured_failure_reasons[position] = "module_bulk_unavailable"
                         _emit(
                             self._telemetry,
                             "moodle_activity_module_bulk_unavailable",
@@ -1334,11 +1276,24 @@ class CourseActivityService:
                         )
                         continue
                     module_bulk_successes = 0
-                    module_bulk_fallback_reasons: list[str] = []
                     for position in positions:
                         entry = entries[position]
                         detail = module_details.get(str(entry["source_id"]))
-                        if not isinstance(detail, dict) or _bulk_detail_needs_html_fallback(detail):
+                        assignment_id = (
+                            detail.get("_bulk_assignment_id") if isinstance(detail, dict) else None
+                        )
+                        if type(assignment_id) is int and assignment_id in submission_failures:
+                            # The student-status endpoint is required for an
+                            # assignment; keep it unresolved so the course
+                            # snapshot fails and the previous one is retained.
+                            unresolved_positions.add(position)
+                            structured_failure_reasons[position] = (
+                                "assignment_submission_unavailable"
+                            )
+                            continue
+                        if not isinstance(detail, dict) or _bulk_detail_has_missing_required_fields(
+                            detail, kind=kind
+                        ):
                             reason = (
                                 "activity_missing_from_module_bulk_response"
                                 if not isinstance(detail, dict)
@@ -1346,23 +1301,13 @@ class CourseActivityService:
                             )
                             # A type-specific response can reveal a missing
                             # required field even when the generic bulk path
-                            # had marked that activity complete. Restore the
-                            # HTML fallback in that case.
-                            html_positions.add(position)
-                            html_fallback_reasons[position] = reason
-                            module_bulk_fallback_reasons.append(reason)
-                            if isinstance(detail, dict):
-                                # Keep fields that the structured response did
-                                # provide while the HTML request fills gaps.
-                                activities[position] = {
-                                    **entry,
-                                    **_clean_bulk_detail(detail),
-                                    "files": [],
-                                    "term": course["term"],
-                                }
+                            # had marked that activity complete. Keep it
+                            # unresolved so only this course is marked failed.
+                            unresolved_positions.add(position)
+                            structured_failure_reasons[position] = reason
                             _emit(
                                 self._telemetry,
-                                "moodle_activity_module_bulk_detail_fallback",
+                                "moodle_activity_module_bulk_detail_failed",
                                 {
                                     **fields,
                                     "source_id": entry["source_id"],
@@ -1378,7 +1323,7 @@ class CourseActivityService:
                             "files": [],
                             "term": course["term"],
                         }
-                        html_positions.discard(position)
+                        unresolved_positions.discard(position)
                         module_bulk_count += 1
                         module_bulk_successes += 1
                         unresolved_fields = bulk_gap_fields.pop(position, None)
@@ -1411,10 +1356,9 @@ class CourseActivityService:
                             clean_detail.get("submission_state") == "unknown"
                         )
                     if module_bulk_successes:
-                        html_skipped += module_bulk_successes
                         _emit(
                             self._telemetry,
-                            "moodle_activity_html_fallback_skipped",
+                            "moodle_activity_structured_detail_completed",
                             {
                                 **fields,
                                 "moodle_course_id": moodle_course_id,
@@ -1423,213 +1367,48 @@ class CourseActivityService:
                                 "activity_count": module_bulk_successes,
                             },
                         )
-                    # An empty optional payload is a valid response for this
-                    # course, not evidence that the endpoint is unsupported
-                    # for every other course.  Cache only a transport/shape
-                    # failure; otherwise one empty course would force HTML
-                    # fallbacks for every later course.
-                    if (
-                        module_bulk_capabilities is not None
-                        and module_bulk_successes == 0
-                        and any(
-                            reason
-                            in {
-                                "activity_missing_from_module_bulk_response",
-                                "module_bulk_unavailable",
-                            }
-                            for reason in module_bulk_fallback_reasons
-                        )
-                    ):
-                        module_bulk_capabilities[kind] = False
-
-        def capture_activity(
-            position: int, entry: dict[str, Any]
-        ) -> tuple[dict[str, object] | None, dict[str, object]]:
-            """Fetch one HTML detail and return failure plus quality evidence."""
-
-            started = monotonic()
-            fallback_reason = html_fallback_reasons.get(position, "no_structured_detail")
-            try:
-                def fetch_html_detail() -> tuple[dict[str, Any], int]:
-                    slots = html_fallback_slots or self._html_fallback_slots
-                    wait_started = monotonic()
-                    slots.acquire()
-                    wait_ms = round((monotonic() - wait_started) * 1000)
-                    try:
-                        result = self._client.fetch_activity(
-                            session.token,
-                            term=course["term"],
-                            source_id=int(entry["source_id"]),
-                            kind=str(entry["kind"]),
-                        )
-                    finally:
-                        slots.release()
-                    if not isinstance(result, dict):
-                        raise InvalidMoodleResponse("activity_page_shape")
-                    return result, wait_ms
-
-                detail, concurrency_wait_ms = timed_stage(
-                    "activity_snapshot_capture",
-                    fetch_html_detail,
-                    telemetry=self._telemetry,
-                    fields={
-                        **fields,
-                        "source_id": entry["source_id"],
-                        "kind": entry["kind"],
-                        "title": entry["title"],
-                        "html_fallback_concurrency_limit": self._max_workers,
-                    },
-                )
-                quality = _html_detail_quality(detail)
-                quality.update(
-                    {
-                        "source_id": entry["source_id"],
-                        "kind": entry["kind"],
-                        "fallback_reason": fallback_reason,
-                        "concurrency_wait_ms": concurrency_wait_ms,
-                        "duration_ms": round((monotonic() - started) * 1000),
-                    }
-                )
-                unresolved_fields = bulk_gap_fields.pop(position, None)
-                if unresolved_fields:
-                    _emit(
-                        self._telemetry,
-                        "moodle_activity_bulk_detail_resolved",
-                        {
-                            **fields,
-                            "source_id": entry["source_id"],
-                            "kind": entry["kind"],
-                            "missing_fields": unresolved_fields,
-                            "resolved_by": "html_detail",
-                            "outcome": "succeeded",
-                            "description_present": bool(str(detail.get("description", "")).strip()),
-                            "attachment_count": len(
-                                detail.get("attachments", [])
-                                if isinstance(detail.get("attachments"), list)
-                                else []
-                            ),
-                        },
-                    )
-                _emit(
-                    self._telemetry,
-                    "moodle_activity_html_detail_result",
-                    {**fields, **quality},
-                )
-                activities[position] = {
-                    **entry,
-                    **_merge_activity_details(
-                        activities[position] or {}, _clean_activity_detail(detail)
-                    ),
-                    "files": [],
-                    "term": course["term"],
-                }
-                return None, quality
-            except Exception as error:
-                upstream_class, upstream_status = _classify_upstream(error)
-                reason = (
-                    error.reason
-                    if isinstance(error, InvalidMoodleResponse)
-                    else type(error).__name__
-                )
-                duration_ms = round((monotonic() - started) * 1000)
-                failure: dict[str, object] = {
-                    **fields,
-                    "source_id": entry["source_id"],
-                    "kind": entry["kind"],
-                    "reason": reason,
-                    "exception_type": type(error).__name__,
-                    "upstream_class": upstream_class,
-                    "duration_ms": duration_ms,
-                    "attempt": 1,
-                }
-                if upstream_status is not None:
-                    failure["upstream_status"] = upstream_status
-                _emit(self._telemetry, "activity_snapshot_activity_failed", failure)
-                response_details = error.details if isinstance(error, InvalidMoodleResponse) else {}
-                response_status = response_details.get("response_status")
-                if type(response_status) is not int or not 100 <= response_status <= 599:
-                    response_status = upstream_status
-                response_bytes = response_details.get("response_bytes")
-                if type(response_bytes) is not int or response_bytes < 0:
-                    response_bytes = 0
-                quality = {
-                    **fields,
-                    "source_id": entry["source_id"],
-                    "kind": entry["kind"],
-                    "fallback_reason": fallback_reason,
-                    "response_status": response_status,
-                    "response_bytes": response_bytes,
-                    "description_chars": 0,
-                    "attachment_count": 0,
-                    "empty_fields": [],
-                    "outcome": "failed",
-                    "metadata_source": "error",
-                    "duration_ms": duration_ms,
-                    "error_reason": reason,
-                    "upstream_class": upstream_class,
-                }
-                unresolved_fields = bulk_gap_fields.pop(position, None)
-                if unresolved_fields:
-                    _emit(
-                        self._telemetry,
-                        "moodle_activity_bulk_detail_resolved",
-                        {
-                            **fields,
-                            "source_id": entry["source_id"],
-                            "kind": entry["kind"],
-                            "missing_fields": unresolved_fields,
-                            "resolved_by": "html_detail",
-                            "outcome": "failed",
-                            "reason": reason,
-                        },
-                    )
-                _emit(self._telemetry, "moodle_activity_html_detail_result", quality)
-                return failure, quality
-
-        outcomes: list[tuple[dict[str, object] | None, dict[str, object]]] = []
-        bulk_fallbacks = len(html_positions)
-        html_fallback_groups: dict[tuple[str, str], int] = {}
-        for position in html_positions:
-            fallback_key = (
-                str(entries[position]["kind"]),
-                html_fallback_reasons.get(position, "unknown"),
-            )
-            html_fallback_groups[fallback_key] = html_fallback_groups.get(fallback_key, 0) + 1
-            _count_fallback(fallback_by_kind, fallback_reasons, fallback_key[0], fallback_key[1])
-        for (kind, reason), activity_count in sorted(html_fallback_groups.items()):
-            _emit(
-                self._telemetry,
-                "moodle_activity_html_fallback_started",
-                {
-                    **fields,
-                    "kind": kind,
-                    "reason": reason,
-                    "activity_count": activity_count,
-                },
-            )
-        if html_positions:
-            # Bounded pool: every unresolved activity is attempted even when
-            # another one fails, while the final snapshot remains index-ordered.
-            with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
-                futures = [
-                    pool.submit(capture_activity, position, entries[position])
-                    for position in sorted(html_positions)
-                ]
-                outcomes = [future.result() for future in futures]
-        failures = [failure for failure, _quality in outcomes if failure is not None]
-        for _failure, quality in outcomes:
-            outcome = str(quality.get("outcome", "failed"))
-            html_quality_counts[outcome] = html_quality_counts.get(outcome, 0) + 1
-            for field in cast(list[str], quality["empty_fields"]):
-                html_empty_field_counts[field] = html_empty_field_counts.get(field, 0) + 1
-        if failures:
+        structured_failures: list[dict[str, object]] = []
+        for position in sorted(unresolved_positions):
+            entry = entries[position]
+            reason = structured_failure_reasons.get(position, "structured_detail_unavailable")
+            kind = str(entry["kind"])
+            _count_structured_failure(fallback_by_kind, fallback_reasons, kind, reason)
+            failure: dict[str, object] = {
+                **fields,
+                "source_id": entry["source_id"],
+                "kind": kind,
+                "reason": reason,
+                "stage": "moodle_structured_activity_detail",
+                "endpoint_strategy": "structured_only",
+            }
+            gap_fields = bulk_gap_fields.get(position)
+            if gap_fields:
+                failure["missing_fields"] = gap_fields
+            structured_failures.append(failure)
+            _emit(self._telemetry, "activity_snapshot_activity_failed", failure)
+            _emit(self._telemetry, "moodle_activity_structured_detail_failed", failure)
+        metrics: dict[str, object] = {
+            "reused_count": reused_count,
+            "bulk_count": bulk_count,
+            "bulk_submission_unknown": bulk_submission_unknown,
+            "bulk_detail_gaps": bulk_detail_gaps,
+            "structured_detail_failures": len(structured_failures),
+            "module_bulk_count": module_bulk_count,
+            "module_bulk_calls": module_bulk_calls,
+            "module_bulk_failures": module_bulk_failures,
+            "submission_bulk_calls": submission_bulk_calls,
+            "submission_bulk_failures": submission_bulk_failures,
+            "submission_bulk_statuses": submission_bulk_statuses,
+            "updates_checked": updates_checked,
+            "updates_changed": updates_changed,
+            "fallback_by_kind": fallback_by_kind,
+            "fallback_reasons": fallback_reasons,
+        }
+        if structured_failures:
             raise ActivitySnapshotCaptureFailed(
-                failed_count=len(failures),
-                first_reason=str(failures[0]["reason"]),
-                metrics={
-                    "html_quality_counts": html_quality_counts,
-                    "html_empty_field_counts": html_empty_field_counts,
-                },
+                failed_count=len(structured_failures),
+                first_reason=str(structured_failures[0]["reason"]),
+                metrics=metrics,
             )
         snapshot = {
             "course_id": course_id,
@@ -1662,9 +1441,6 @@ class CourseActivityService:
                 "bulk_count": bulk_count,
                 "bulk_submission_unknown": bulk_submission_unknown,
                 "bulk_detail_gaps": bulk_detail_gaps,
-                "bulk_fallbacks": bulk_fallbacks,
-                "html_count": len(html_positions),
-                "html_skipped_count": html_skipped,
                 "submission_bulk_calls": submission_bulk_calls,
                 "submission_bulk_failures": submission_bulk_failures,
                 "submission_bulk_statuses": submission_bulk_statuses,
@@ -1675,25 +1451,7 @@ class CourseActivityService:
         return {
             "activity_count": len(activities),
             "snapshot_payload_bytes": payload_bytes,
-            "reused_count": reused_count,
-            "bulk_count": bulk_count,
-            "bulk_submission_unknown": bulk_submission_unknown,
-            "bulk_detail_gaps": bulk_detail_gaps,
-            "bulk_fallbacks": bulk_fallbacks,
-            "html_count": len(html_positions),
-            "html_skipped_count": html_skipped,
-            "module_bulk_count": module_bulk_count,
-            "module_bulk_calls": module_bulk_calls,
-            "module_bulk_failures": module_bulk_failures,
-            "submission_bulk_calls": submission_bulk_calls,
-            "submission_bulk_failures": submission_bulk_failures,
-            "submission_bulk_statuses": submission_bulk_statuses,
-            "updates_checked": updates_checked,
-            "updates_changed": updates_changed,
-            "fallback_by_kind": fallback_by_kind,
-            "fallback_reasons": fallback_reasons,
-            "html_quality_counts": html_quality_counts,
-            "html_empty_field_counts": html_empty_field_counts,
+            **metrics,
         }
 
     def authorize_saved(
@@ -1738,7 +1496,7 @@ class CourseActivityService:
     def _activity_index(
         self,
         course: dict[str, Any],
-        session: UFMGSession,
+        session: "_LazyUFMGSession",
         moodle_id: int,
         discovered_entry: dict[str, object] | None = None,
     ) -> dict[str, object]:

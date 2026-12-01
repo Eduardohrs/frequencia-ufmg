@@ -77,23 +77,44 @@ Map<String, Object> sigaSyncDetails(PythonUFMGSigaSyncResult result) => {
   'courses_missing': result.schedules.missingCourses,
   'meetings_imported': result.schedules.meetingsImported,
 };
-Map<String, Object> moodleSyncDetails(PythonMoodleSyncResult result) => {
-  'dates_created': result.dates.created,
-  'dates_updated': result.dates.updated,
-  'dates_unchanged': result.dates.unchanged,
-  'dates_unmatched': result.dates.unmatched,
-  'dates_removed': result.dates.removed,
-  'dates_failed': result.dates.failed,
-  'materials_found': result.candidateTotal,
-  'activities_updated': result.activitySnapshots?.updated ?? 0,
-  'activities_reused': result.activitySnapshots?.reused ?? 0,
-  'activities_failed': result.activitySnapshots?.failed ?? 0,
-  'download_capability': result.capabilities == null
-      ? 'unknown'
-      : result.capabilities!.directDownloadSupported
-      ? 'available'
-      : 'unavailable',
-};
+Map<String, Object> moodleSyncDetails(PythonMoodleSyncResult result) {
+  final capabilities = result.capabilities;
+  final details = <String, Object>{
+    'dates_created': result.dates.created,
+    'dates_updated': result.dates.updated,
+    'dates_unchanged': result.dates.unchanged,
+    'dates_unmatched': result.dates.unmatched,
+    'dates_removed': result.dates.removed,
+    'dates_failed': result.dates.failed,
+    'materials_found': result.candidateTotal,
+    'activities_updated': result.activitySnapshots?.updated ?? 0,
+    'activities_reused': result.activitySnapshots?.reused ?? 0,
+    'activities_failed': result.activitySnapshots?.failed ?? 0,
+    'download_capability': capabilities == null
+        ? 'unknown'
+        : capabilities.directDownloadSupported
+        ? 'available'
+        : 'unavailable',
+  };
+  if (capabilities != null) {
+    final age = capabilities.credentialAgeSeconds;
+    final expiryKnown = capabilities.credentialExpiryKnown;
+    final firstSeen = capabilities.credentialFirstSeenAt;
+    final expiresAt = capabilities.credentialExpiresAt;
+    if (age != null) details['moodle_credential_age_seconds'] = age;
+    if (expiryKnown != null) {
+      details['moodle_credential_expiry_known'] = expiryKnown;
+    }
+    if (firstSeen != null) {
+      details['moodle_credential_first_seen_at'] = firstSeen;
+    }
+    if (expiresAt != null) {
+      details['moodle_credential_expires_at'] = expiresAt;
+    }
+  }
+  return details;
+}
+
 void logSyncFeedback(
   AppLogger logger,
   String source,

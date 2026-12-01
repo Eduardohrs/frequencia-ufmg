@@ -436,6 +436,68 @@ service cloud.firestore {
       allow delete: if owns(userId);
     }
 
+    function isRecentEpochSeconds(value) {
+      return value is int
+        && value >= request.time.toMillis() / 1000 - 86400
+        && value <= request.time.toMillis() / 1000 + 300;
+    }
+
+    function isNullableEpochSeconds(value) {
+      return value == null || (value is int && value >= 0);
+    }
+
+    // Secret-free credential lifetime evidence written by the backend with
+    // the user's own Firebase identity. Never holds tokens or cookies.
+    match /users/{userId}/credentialState/{credential} {
+      allow get: if owns(userId) && credential in ['ufmg_session', 'moodle_token'];
+      allow create, update: if owns(userId) && credential in ['ufmg_session', 'moodle_token']
+        && hasExactFields(request.resource.data, ['schemaVersion', 'firstSeenAt', 'lastSuccessAt'])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.firstSeenAt is int
+        && request.resource.data.firstSeenAt >= 0
+        && isRecentEpochSeconds(request.resource.data.lastSuccessAt)
+        && request.resource.data.lastSuccessAt >= request.resource.data.firstSeenAt;
+      allow delete: if owns(userId);
+    }
+
+    match /users/{userId}/credentialLifetimeEvents/{eventId} {
+      allow read: if owns(userId);
+      allow create: if owns(userId)
+        && eventId.matches('^[A-Za-z0-9_-]{8,64}$')
+        && hasExactFields(request.resource.data, [
+          'schemaVersion', 'credentialType', 'event', 'firstSeenAt', 'observedAt',
+          'ageSeconds', 'lastSuccessAt', 'expiresAt'
+        ])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.credentialType in ['ufmg_session', 'moodle_token']
+        && request.resource.data.event in ['rejected', 'renewed', 'renewal_failed']
+        && isNullableEpochSeconds(request.resource.data.firstSeenAt)
+        && isRecentEpochSeconds(request.resource.data.observedAt)
+        && isNullableEpochSeconds(request.resource.data.ageSeconds)
+        && isNullableEpochSeconds(request.resource.data.lastSuccessAt)
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(31, 'd');
+      allow update: if false;
+      allow delete: if owns(userId)
+        && resource.data.expiresAt is timestamp
+        && resource.data.expiresAt <= request.time;
+    }
+
+    // Last successful SIGA read; lets background syncs reuse enrollment and
+    // schedules until the next refresh is due.
+    match /users/{userId}/sigaState/{stateId} {
+      allow get: if owns(userId) && stateId == 'current';
+      allow create, update: if owns(userId) && stateId == 'current'
+        && hasExactFields(request.resource.data, ['schemaVersion', 'checkedAt', 'nextAutomaticSyncAt'])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.checkedAt is timestamp
+        && request.resource.data.checkedAt <= request.time + duration.value(5, 'm')
+        && request.resource.data.nextAutomaticSyncAt is timestamp
+        && request.resource.data.nextAutomaticSyncAt > request.resource.data.checkedAt;
+      allow delete: if owns(userId);
+    }
+
     match /users/{userId}/logs/{logId} {
       allow read: if owns(userId);
       allow create: if owns(userId)

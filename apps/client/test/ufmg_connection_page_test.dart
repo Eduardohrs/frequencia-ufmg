@@ -1241,6 +1241,41 @@ void main() {
     },
   );
 
+  testWidgets('formats observed UFMG credential age at each scale', (
+    tester,
+  ) async {
+    final cases = <(int, String)>[
+      (30, 'Conectada há menos de 1 min'),
+      (120, 'Conectada há 2 min'),
+      (3600, 'Conectada há 1 h'),
+      (3660, 'Conectada há 1 h 1 min'),
+      (86400, 'Conectada há 1 dia'),
+      (172800, 'Conectada há 2 dias'),
+    ];
+
+    for (final (ageSeconds, label) in cases) {
+      final gateway = _Gateway(
+        status: PythonUFMGSessionStatus(
+          connected: true,
+          reauthenticationRequired: false,
+          ageSeconds: ageSeconds,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(
+            key: ValueKey(ageSeconds),
+            gateway: gateway,
+            logger: _Logger(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
   testWidgets('keeps Moodle available after a SIGA synchronization failure', (
     tester,
   ) async {

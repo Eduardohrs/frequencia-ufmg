@@ -86,7 +86,11 @@ class UnifiedAcademicSyncService:
         telemetry: Telemetry | None = None,
         monotonic: Callable[[], float] = monotonic,
         plan_workers: int = 1,
+        ufmg_session_optional: bool = False,
     ) -> None:
+        # Background/normal syncs: a missing UFMG session defers Diário plans
+        # instead of failing a sync whose Moodle part runs on the token.
+        self._ufmg_session_optional = ufmg_session_optional
         self._siga = siga
         self._moodle = moodle
         self._plans = plans
@@ -357,6 +361,20 @@ class UnifiedAcademicSyncService:
             exceptions.append(_unavailable_exception(course))
             self._record_course_failure(
                 course, source_id=source_id, stage="teaching_plan_import", error=error
+            )
+            return {"summary": summary, "exceptions": exceptions}
+        except UFMGReauthenticationRequired:
+            if not self._ufmg_session_optional:
+                raise
+            summary["unchanged"] += 1
+            self._emit(
+                "teaching_plan_deferred",
+                {
+                    "course_id": course_id,
+                    "course_code": course["course_code"],
+                    "reason": "ufmg_session_required",
+                    "preserved_existing_data": True,
+                },
             )
             return {"summary": summary, "exceptions": exceptions}
         except _FATAL_FAILURES:
