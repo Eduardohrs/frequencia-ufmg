@@ -1,7 +1,8 @@
 """Coordinate bounded UFMG synchronization from one enrollment snapshot."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from threading import Thread
 from typing import Protocol
 
 from academic_sync_lineage import SIGA_ENROLLMENT
@@ -38,6 +39,12 @@ class _DateImporter(Protocol):
     def import_dates(self, user_id: str, *, now: int) -> dict[str, int]: ...
 
 
+class _StudyPlanCapture(Protocol):
+    def capture(
+        self, token: str, enrollments: Iterable[Mapping[str, object]], *, captured_at: str
+    ) -> bool: ...
+
+
 class UFMGSyncService:
     """Run every ready import stage without fetching the same source twice."""
 
@@ -52,6 +59,7 @@ class UFMGSyncService:
         clock: Callable[[], datetime] | None = None,
         telemetry: Telemetry | None = None,
         monotonic: Callable[[], float] | None = None,
+        study_plan: _StudyPlanCapture | None = None,
     ) -> None:
         self._sessions = sessions
         self._enrollments = enrollments
@@ -61,6 +69,7 @@ class UFMGSyncService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._telemetry = telemetry
         self._monotonic = monotonic
+        self._study_plan = study_plan
 
     def sync(self, user_id: str, *, now: int) -> dict[str, object]:
         result = self.sync_siga(user_id, now=now)
@@ -90,17 +99,34 @@ class UFMGSyncService:
         record_ufmg_session_success(self._sessions, user_id, session, now=now)
 
         checked_at = self._clock().astimezone(UTC)
-        course_result = self._timed(
-            "siga_course_import", lambda: self._courses.import_enrollments(enrollments)
-        )
-        if on_courses_imported is not None:
-            on_courses_imported()
-        schedule_result = self._timed(
-            "siga_schedule_import",
-            lambda: self._schedules.import_enrollments(
-                enrollments, user_id=user_id, on_schedules_imported=on_schedules_imported
-            ),
-        )
+        # The study plan (session 55.5) is read on the same refresh, in parallel
+        # with the imports. It is best effort: capture() never raises and is
+        # bounded by its own request budget.
+        study_plan: Thread | None = None
+        if self._study_plan is not None:
+            study_plan = Thread(
+                target=self._study_plan.capture,
+                args=(session.token, enrollments),
+                kwargs={"captured_at": _timestamp(checked_at)},
+                name="siga-study-plan",
+                daemon=True,
+            )
+            study_plan.start()
+        try:
+            course_result = self._timed(
+                "siga_course_import", lambda: self._courses.import_enrollments(enrollments)
+            )
+            if on_courses_imported is not None:
+                on_courses_imported()
+            schedule_result = self._timed(
+                "siga_schedule_import",
+                lambda: self._schedules.import_enrollments(
+                    enrollments, user_id=user_id, on_schedules_imported=on_schedules_imported
+                ),
+            )
+        finally:
+            if study_plan is not None:
+                study_plan.join()
         _emit(
             self._telemetry,
             "academic_sync_lineage",

@@ -651,6 +651,9 @@ def test_unified_academic_sync_factory_reuses_one_moodle_client(
     assert service._moodle._dates._client._client is client
     assert service._moodle._content._client._client is client
     assert service._plans.importer._client._client is client
+    study_plan = service._siga._siga._study_plan
+    assert isinstance(study_plan._client, function.SigaStudyPlanClient)
+    assert study_plan._repository._store is firestore
 
 
 def test_ufmg_session_routes_are_authenticated_and_sanitized(
