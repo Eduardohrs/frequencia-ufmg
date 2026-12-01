@@ -30,6 +30,7 @@ class CourseWorkspacePage extends StatefulWidget {
     this.openExternalUri,
     this.snapshotCache,
     this.focusDateId,
+    this.focusActivityId,
     this.datesCache,
     super.key,
   });
@@ -47,6 +48,10 @@ class CourseWorkspacePage extends StatefulWidget {
   /// Stable source id (`moodle-…`, `diario-…`, `manual-…`) of the deadline
   /// to open. Deadlines are never associated with activities by title.
   final String? focusDateId;
+
+  /// Moodle course-module id (`cmid`) of the activity to open, e.g. from a
+  /// grade item. Activities are never matched by title.
+  final String? focusActivityId;
 
   /// Same offline snapshot the calendar uses; consulted when the remote
   /// dates read fails (CW28).
@@ -87,7 +92,25 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
   void initState() {
     super.initState();
     _files = widget.materialFileCache ?? createMaterialFileCache(widget.userId);
-    unawaited(_load(_section).then((_) => _openFocusDate()));
+    unawaited(
+      _load(_section).then((_) async {
+        await _openFocusDate();
+        await _openFocusActivity();
+      }),
+    );
+  }
+
+  Future<void> _openFocusActivity() async {
+    final id = widget.focusActivityId;
+    if (!mounted || id == null || !_loaded.contains(_Section.activities)) {
+      return;
+    }
+    final match = _activities.where((activity) => activity.id == id);
+    if (match.isEmpty) {
+      _message('Esta atividade não está mais disponível.');
+      return;
+    }
+    await _activity(match.first);
   }
 
   Future<void> _openFocusDate() async {
