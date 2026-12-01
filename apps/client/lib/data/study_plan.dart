@@ -237,9 +237,10 @@ final class SigaCourseResult {
   /// SIGA's attendance situation; `S`/`I` are spelled out.
   String? get attendanceLabel => switch (attendance?.trim().toUpperCase()) {
     null || '' => null,
-    'S' => 'Frequência suficiente',
-    'I' => 'Frequência insuficiente',
-    _ => 'Frequência ${attendance!.trim()}',
+    // Live SIGA plans spell it out in capitals ("SUFICIENTE").
+    'S' || 'SUFICIENTE' => 'Frequência suficiente',
+    'I' || 'INSUFICIENTE' => 'Frequência insuficiente',
+    _ => 'Frequência ${attendance!.trim().toLowerCase()}',
   };
 }
 
