@@ -2467,9 +2467,11 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           ),
         ],
         const SizedBox(height: 12),
-        if (!connected || _showReconnectForm)
-          _connectionForm()
-        else
+        if (!connected || _showReconnectForm) ...[
+          _connectionForm(),
+          if (!connected && widget.gateway is BackendUnifiedAcademicSyncGateway)
+            _moodleOnlySync(),
+        ] else
           _syncActions(),
       ],
     );
@@ -2686,6 +2688,40 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         ),
   ];
 
+  /// Since the Moodle part runs on the saved mobile token, a sync is still
+  /// useful while the UFMG session (LTPA, ~9 h) is expired; SIGA and teaching
+  /// plans wait for the next login instead of blocking everything.
+  Future<void> Function()? get _openCalendarAction =>
+      widget.onOpenCalendar == null
+      ? null
+      : () async {
+          _logInteraction('ufmg_open_calendar');
+          await widget.onOpenCalendar!();
+        };
+
+  Widget _moodleOnlySync() => Padding(
+    padding: const EdgeInsets.only(top: 24),
+    child: _academicSourceCard(
+      key: const Key('ufmg-source-moodle-only'),
+      icon: Icons.sync_outlined,
+      title: 'Moodle',
+      description:
+          'Atividades, prazos e materiais. Matrícula e planos atualizam '
+          'depois que você entrar na UFMG.',
+      actionKey: const Key('ufmg-sync-moodle-only'),
+      actionLabel: 'Sincronizar Moodle',
+      busy: _sigaBusy || _moodleBusy || widget.academicSync?.isRunning == true,
+      onSync: _syncAll,
+      errorKey: const Key('ufmg-source-moodle-only-error'),
+      // The page already shows the same reconnect message above the form.
+      error: _sigaError == _error ? null : _sigaError,
+      summary: _sigaSummary,
+      resultActionKey: const Key('ufmg-open-calendar-moodle-only'),
+      resultActionLabel: 'Ver calendário',
+      onOpenResult: _openCalendarAction,
+    ),
+  );
+
   Widget _syncActions() {
     if (widget.gateway is BackendUnifiedAcademicSyncGateway) {
       return Column(
@@ -2708,12 +2744,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
             summary: _sigaSummary,
             resultActionKey: const Key('ufmg-open-calendar'),
             resultActionLabel: 'Ver calendário',
-            onOpenResult: widget.onOpenCalendar == null
-                ? null
-                : () async {
-                    _logInteraction('ufmg_open_calendar');
-                    await widget.onOpenCalendar!();
-                  },
+            onOpenResult: _openCalendarAction,
           ),
           const SizedBox(height: 12),
           if ((_lastSyncResult ?? widget.academicSync?.result)
