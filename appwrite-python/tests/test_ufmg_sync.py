@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime
 
 import pytest
@@ -340,3 +341,71 @@ def test_sync_uses_a_bounded_retry_when_no_enrollment_is_available() -> None:
 def test_sync_rejects_untrusted_or_timezone_free_dates(value: object) -> None:
     with pytest.raises(ValueError, match="invalid enrollment date"):
         _date(value)
+
+
+class _StudyPlan:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[dict[str, object]], str]] = []
+        self.release = threading.Event()
+
+    def capture(self, token, enrollments, *, captured_at) -> bool:
+        self.release.wait(5)
+        self.calls.append((token, enrollments, captured_at))
+        return False
+
+
+def _with_study_plan(
+    study_plan: _StudyPlan,
+) -> tuple[UFMGSyncService, _CourseImporter]:
+    sessions = _Sessions(UFMGSession("private-token", 1, 99))
+    client = _Enrollments([_enrollment()])
+    courses = _CourseImporter()
+    schedules = _ScheduleImporter(courses)
+    service = UFMGSyncService(
+        sessions,
+        client,
+        courses,
+        schedules,
+        _DateImporter(schedules),
+        clock=lambda: datetime(2026, 8, 10, 12, tzinfo=UTC),
+        study_plan=study_plan,
+    )
+    return service, courses
+
+
+def test_siga_refresh_reads_the_study_plan_in_parallel_and_waits_for_it() -> None:
+    study_plan = _StudyPlan()
+    service, courses = _with_study_plan(study_plan)
+    import_courses = courses.import_enrollments
+
+    def courses_while_plan_runs(values):
+        # The plan capture is still blocked here: imports do not wait for it.
+        assert study_plan.calls == []
+        study_plan.release.set()
+        return import_courses(values)
+
+    courses.import_enrollments = courses_while_plan_runs
+
+    result = service.sync_siga("user", now=10)
+    # sync_siga returns without waiting; the unified sync joins at its end.
+    service.join_side_work()
+    service.join_side_work()  # idempotent once drained
+
+    assert study_plan.calls == [("private-token", [_enrollment()], "2026-08-10T12:00:00Z")]
+    assert set(result) == {"courses", "schedules", "checked_at", "next_automatic_sync_at"}
+
+
+def test_study_plan_is_joined_even_when_an_import_fails() -> None:
+    study_plan = _StudyPlan()
+    study_plan.release.set()
+    service, courses = _with_study_plan(study_plan)
+
+    def broken(values):
+        raise ValueError("invalid")
+
+    courses.import_enrollments = broken
+
+    with pytest.raises(ValueError):
+        service.sync_siga("user", now=10)
+    service.join_side_work()
+    assert len(study_plan.calls) == 1

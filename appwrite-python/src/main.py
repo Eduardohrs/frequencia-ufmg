@@ -142,6 +142,11 @@ from session_service import (  # noqa: E402
 )
 from siga_refresh import OnDemandSigaSync, SigaRefreshState  # noqa: E402
 from siga_refresh import max_age_days as siga_max_age_days  # noqa: E402
+from siga_study_plan import (  # noqa: E402
+    SigaStudyPlanClient,
+    SigaStudyPlanSync,
+    StudyPlanRepository,
+)
 from teaching_plan_reconciliation import InvalidTeachingPlanReconciliation  # noqa: E402
 from teaching_plan_reconciliation_repository import (  # noqa: E402
     TeachingPlanReconciliationRepository,
@@ -2846,6 +2851,9 @@ def _unified_academic_sync_service(
             telemetry=telemetry,
         ),
         telemetry=telemetry,
+        study_plan=SigaStudyPlanSync(
+            SigaStudyPlanClient(), StudyPlanRepository(firestore), telemetry=telemetry
+        ),
     )
     on_demand_siga = OnDemandSigaSync(
         siga,

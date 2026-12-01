@@ -1,0 +1,124 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:frequencia_ufmg/data/study_plan.dart';
+
+import 'helpers/study_plan_fixture.dart';
+
+void main() {
+  test('parses the snapshot saved by the backend', () {
+    final snapshot = StudyPlanSnapshot.fromDocument(studyPlanDocument());
+
+    expect(snapshot.capturedAt, DateTime.utc(2026, 12, 1, 15));
+    expect(snapshot.enrollment.term, '2026-2');
+    expect(snapshot.enrollment.courses.single.code, 'DCC001');
+    expect(snapshot.enrollment.courses.single.workload, 60);
+    final current = snapshot.plans.first;
+    expect(current.kind, StudyPlanKind.current);
+    expect(current.createdAt, isNull);
+    expect(current.warnings.single.term, '2026-2');
+    final past = current.semesters.first;
+    expect(past.globalGrade, '80,50');
+    expect(past.workload.label, '360 h');
+    final activity = past.activities.single;
+    expect(activity.prerequisites, ['DCC000 - INTRODUCAO']);
+    expect(activity.referencePeriod, 1);
+    expect(activity.grade, '85,0');
+    expect(snapshot.plans.last.kind, StudyPlanKind.simulated);
+  });
+
+  test('workload label shows ranges only when they differ', () {
+    expect(const StudyPlanWorkload(min: 60, max: 60).label, '60 h');
+    expect(const StudyPlanWorkload(min: 60, max: 90).label, '60–90 h');
+  });
+
+  for (final (name, document) in <(String, Map<String, Object?>)>[
+    ('version', {...studyPlanDocument(), 'schemaVersion': 2}),
+    ('timestamp', {...studyPlanDocument(), 'capturedAt': '2026-12-01'}),
+    ('json type', {...studyPlanDocument(), 'planJson': 3}),
+    ('json root', {...studyPlanDocument(), 'planJson': '[]'}),
+    ('json version', studyPlanDocument(json: {'schemaVersion': 2})),
+    ('source', studyPlanDocument(json: {'source': 'moodle'})),
+    ('kind', studyPlanDocument(plans: [studyPlanJson(kind: 'desativado')])),
+    ('object', studyPlanDocument(json: {'enrollment': []})),
+    ('list', studyPlanDocument(json: {'plans': {}})),
+    (
+      'text',
+      studyPlanDocument(
+        json: {
+          'enrollment': {'term': '', 'courses': <Object?>[]},
+        },
+      ),
+    ),
+    (
+      'number',
+      studyPlanDocument(
+        json: {
+          'enrollment': {
+            'term': null,
+            'courses': [
+              {'code': 'X', 'name': 'Y', 'workload': -1},
+            ],
+          },
+        },
+      ),
+    ),
+  ]) {
+    test('rejects invalid $name', () {
+      expect(
+        () => StudyPlanSnapshot.fromDocument(document),
+        throwsFormatException,
+      );
+    });
+  }
+
+  test('source falls back to the device cache when the server fails', () async {
+    final reader = _Reader(
+      server: StateError('offline'),
+      cache: StudyPlanDocument(studyPlanDocument(), fromCache: true),
+    );
+
+    final load = await StudyPlanSource(reader).load();
+
+    expect(reader.calls, [false, true]);
+    expect(load.fromCache, isTrue);
+    expect(load.snapshot!.plans, hasLength(2));
+  });
+
+  test('source reports a missing snapshot', () async {
+    final load = await StudyPlanSource(_Reader()).load();
+    expect(load.snapshot, isNull);
+    expect(load.fromCache, isFalse);
+  });
+
+  test('source reads the server copy first', () async {
+    final reader = _Reader(
+      server: StudyPlanDocument(studyPlanDocument(), fromCache: false),
+    );
+    final load = await StudyPlanSource(reader).load();
+    expect(reader.calls, [false]);
+    expect(load.fromCache, isFalse);
+  });
+
+  test('fixture JSON is what the backend writes', () {
+    final json = jsonDecode(studyPlanDocument()['planJson']! as String);
+    expect((json as Map)['source'], 'siga');
+  });
+}
+
+final class _Reader implements StudyPlanDocumentReader {
+  _Reader({this.server, this.cache});
+
+  final Object? server;
+  final StudyPlanDocument? cache;
+  final calls = <bool>[];
+
+  @override
+  Future<StudyPlanDocument?> read({required bool cacheOnly}) async {
+    calls.add(cacheOnly);
+    if (cacheOnly) return cache;
+    final value = server;
+    if (value is Error) throw value;
+    return value as StudyPlanDocument?;
+  }
+}

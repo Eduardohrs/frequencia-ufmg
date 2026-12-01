@@ -932,3 +932,44 @@ describe("Moodle grade snapshots", () => {
     if (saved.data().itemsJson !== items.itemsJson) throw new Error("items were not kept");
   });
 });
+
+describe("SIGA study plan snapshot", () => {
+  const path = (userId, id = "current") => `users/${userId}/studyPlan/${id}`;
+  const snapshot = (overrides = {}) => ({
+    schemaVersion: 1,
+    capturedAt: Timestamp.fromDate(new Date(Date.now() - 60 * 1000)),
+    planJson: JSON.stringify({ schemaVersion: 1, plans: [] }),
+    ...overrides,
+  });
+
+  test("owner keeps one bounded study plan snapshot", async () => {
+    const db = dbFor("alice");
+    await assertSucceeds(setDoc(doc(db, path("alice")), snapshot()));
+    await assertSucceeds(getDoc(doc(db, path("alice"))));
+    await assertSucceeds(setDoc(doc(db, path("alice")), snapshot({ planJson: "x".repeat(500000) })));
+    await assertSucceeds(deleteDoc(doc(db, path("alice"))));
+    await assertFails(setDoc(doc(db, path("alice", "simulado")), snapshot()));
+    await assertFails(getDoc(doc(db, path("alice", "simulado"))));
+    await assertFails(getDocs(collection(db, "users/alice/studyPlan")));
+    await assertFails(getDoc(doc(dbFor("bob"), path("alice"))));
+    await assertFails(setDoc(doc(dbFor("bob"), path("alice")), snapshot()));
+    await assertFails(setDoc(doc(anonymousDb(), path("alice")), snapshot()));
+  });
+
+  test("rejects malformed study plan snapshots", async () => {
+    const db = dbFor("alice");
+    const invalid = [
+      snapshot({ schemaVersion: 2 }),
+      snapshot({ capturedAt: "2026-12-01" }),
+      snapshot({ capturedAt: Timestamp.fromDate(new Date(Date.now() + 60 * 60 * 1000)) }),
+      snapshot({ planJson: "" }),
+      snapshot({ planJson: { plans: [] } }),
+      snapshot({ planJson: "x".repeat(500001) }),
+      { ...snapshot(), token: "secret" },
+      withoutField(snapshot(), "planJson"),
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(doc(db, path("alice")), data));
+    }
+  });
+});

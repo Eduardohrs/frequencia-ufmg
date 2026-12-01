@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
+
 import '../../auth/auth_user.dart';
 import '../../data/campus_location.dart';
 import '../../domain/campus_areas.dart';
@@ -195,6 +197,7 @@ class AppSettingsPage extends StatelessWidget {
     required this.onSignOut,
     this.attendance,
     this.onAcademicAccount,
+    this.onStudyPlan,
     this.campusSelection,
     this.onCampusChanged,
     super.key,
@@ -204,6 +207,7 @@ class AppSettingsPage extends StatelessWidget {
   final AutomaticAttendanceController? attendance;
   final Future<void> Function() onSignOut;
   final Future<void> Function()? onAcademicAccount;
+  final VoidCallback? onStudyPlan;
   final CampusSelectionGateway? campusSelection;
   final VoidCallback? onCampusChanged;
   @override
@@ -269,6 +273,15 @@ class AppSettingsPage extends StatelessWidget {
                 title: const Text('Conta acadêmica UFMG'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onAcademicAccount,
+              ),
+            if (onStudyPlan != null)
+              ListTile(
+                leading: const Icon(Icons.school_outlined),
+                key: const Key('settings-study-plan'),
+                title: const Text('Plano de estudos'),
+                subtitle: const Text('Matrícula e planos do SIGA'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onStudyPlan,
               ),
             const SizedBox(height: 24),
             TextButton.icon(

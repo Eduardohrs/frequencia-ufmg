@@ -1,10 +1,13 @@
 import 'dart:async';
 
 import 'features/navigation/product_navigation.dart';
+
 import 'package:flutter_localizations/flutter_localizations.dart';
+
 import 'design/course_visuals.dart';
 import 'features/ufmg/academic_sync_host.dart';
 import 'data/first_checkpoint.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -26,12 +29,14 @@ import 'data/identity_verification_cache.dart';
 import 'data/cached_academic_overview_repository.dart';
 import 'data/firebase_current_user.dart';
 import 'data/firebase_course_repository.dart';
+import 'data/firebase_study_plan_reader.dart';
 import 'data/firestore_configuration.dart';
 import 'data/python_course_repository.dart';
 import 'data/python_overview_repository.dart';
 import 'data/repository_academic_overview.dart';
 import 'data/shared_preferences_academic_overview_cache.dart';
 import 'data/shared_preferences_schedule_cache.dart';
+import 'data/study_plan.dart';
 import 'data/ufmg_sync_schedule.dart';
 import 'design/app_theme.dart';
 import 'firebase_options.dart';
@@ -159,6 +164,13 @@ Future<void> main() async {
       ufmgSessionGateway: backend is BackendUFMGSessionGateway
           ? backend as BackendUFMGSessionGateway
           : null,
+      // coverage:ignore-start
+      studyPlanSourceFactory: backend is BackendUFMGSessionGateway
+          ? (userId) => StudyPlanSource(
+              FirebaseStudyPlanReader(FirebaseFirestore.instance, userId),
+            )
+          : null,
+      // coverage:ignore-end
       ufmgSyncSchedule: backend is BackendUFMGSessionGateway
           ? UFMGSyncSchedule()
           : null,
@@ -198,6 +210,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.scheduleGateway,
     this.sessionGateway,
     this.ufmgSessionGateway,
+    this.studyPlanSourceFactory,
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.overviewRepository,
@@ -223,6 +236,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final BackendScheduleGateway? scheduleGateway;
   final BackendSessionGateway? sessionGateway;
   final BackendUFMGSessionGateway? ufmgSessionGateway;
+  final StudyPlanSource Function(String userId)? studyPlanSourceFactory;
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final AcademicOverviewRepository? overviewRepository;
@@ -268,6 +282,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           scheduleGateway: scheduleGateway,
           sessionGateway: sessionGateway,
           ufmgSessionGateway: ufmgSessionGateway,
+          studyPlanSourceFactory: studyPlanSourceFactory,
           ufmgSyncSchedule: ufmgSyncSchedule,
           academicSyncSchedule: academicSyncSchedule,
           overviewRepository: overviewRepository,

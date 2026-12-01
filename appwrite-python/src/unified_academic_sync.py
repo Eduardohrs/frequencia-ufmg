@@ -223,6 +223,12 @@ class UnifiedAcademicSyncService:
                     summary[key] += outcome_summary[key]
                 exceptions.extend(cast(list[dict[str, object]], outcome["exceptions"]))
 
+        # The SIGA stage may have started best-effort side work (the study
+        # plan); it runs alongside Moodle and the plans and must finish before
+        # this execution returns.
+        join_side_work = getattr(self._siga, "join_side_work", None)
+        if callable(join_side_work):
+            join_side_work()
         if len(exceptions) > 50:
             raise ValueError("too many academic sync exceptions")
         self._emit(

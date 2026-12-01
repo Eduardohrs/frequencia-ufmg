@@ -9,6 +9,7 @@ import 'package:frequencia_ufmg/features/ufmg/academic_sync_host.dart';
 import 'package:frequencia_ufmg/features/ufmg/ufmg_connection_page.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:frequencia_ufmg/data/study_plan.dart';
 import 'package:frequencia_ufmg/data/material_preparation_failure_cache.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:frequencia_ufmg/data/first_checkpoint.dart';
@@ -4390,6 +4391,36 @@ void main() {
     expect(repository.listCalls, 2);
   });
 
+  testWidgets('opens the read-only study plan from the profile menu', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: _UFMGGateway(),
+          studyPlanSource: const StudyPlanSource(_EmptyStudyPlanReader()),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('profile-menu')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('settings-study-plan')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Plano de estudos'), findsOneWidget);
+    expect(find.byKey(const Key('study-plan-empty')), findsOneWidget);
+  });
+
   for (final persistent in [false, true]) {
     testWidgets(
       'returns synchronized academic sources to their app sections persistent=$persistent',
@@ -6734,4 +6765,11 @@ class _NavigationApp extends StatelessWidget {
       home: home,
     ),
   );
+}
+
+final class _EmptyStudyPlanReader implements StudyPlanDocumentReader {
+  const _EmptyStudyPlanReader();
+
+  @override
+  Future<StudyPlanDocument?> read({required bool cacheOnly}) async => null;
 }

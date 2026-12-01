@@ -1002,3 +1002,17 @@ def test_background_sync_defers_plans_without_a_ufmg_session() -> None:
     )
     with pytest.raises(UFMGReauthenticationRequired):
         strict.sync("user", now=42)
+
+
+def test_sync_joins_side_work_started_by_the_siga_stage() -> None:
+    class SigaWithSideWork(_Siga):
+        joined = 0
+
+        def join_side_work(self) -> None:
+            self.joined += 1
+
+    siga = SigaWithSideWork()
+    UnifiedAcademicSyncService(
+        siga, _Moodle([_course()]), _Plans(), _Reconciler({"ele028": _preview()})
+    ).sync("user", now=42)
+    assert siga.joined == 1
