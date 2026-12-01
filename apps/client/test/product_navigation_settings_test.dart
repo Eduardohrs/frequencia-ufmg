@@ -439,6 +439,47 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Local das aulas'), findsNothing);
   });
+
+  testWidgets('opens the UFMG webmail from Ajustes and explains a failure', (
+    t,
+  ) async {
+    final opened = <Uri>[];
+    var result = true;
+    Widget page({Future<bool> Function(Uri)? open}) => MaterialApp(
+      home: AppSettingsPage(
+        user: const AuthUser(id: 'owner', email: 'x@ufmg.br'),
+        logger: ExperienceHarness().logger,
+        onSignOut: () async {},
+        openExternalUri: open,
+      ),
+    );
+    await t.pumpWidget(
+      page(
+        open: (uri) async {
+          opened.add(uri);
+          return result;
+        },
+      ),
+    );
+    expect(find.text('Correio UFMG'), findsOneWidget);
+    await t.tap(find.byKey(const Key('settings-ufmg-mail')));
+    await t.pumpAndSettle();
+    expect(opened, [Uri.parse('https://correio.grude.ufmg.br')]);
+    expect(find.text('Não foi possível abrir o Correio UFMG.'), findsNothing);
+
+    result = false;
+    await t.tap(find.byKey(const Key('settings-ufmg-mail')));
+    await t.pumpAndSettle();
+    expect(find.text('Não foi possível abrir o Correio UFMG.'), findsOneWidget);
+
+    // Without an injected launcher the platform launcher is used; in tests it
+    // has no plugin, which must still end in the same explanation.
+    await t.pumpWidget(page());
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('settings-ufmg-mail')));
+    await t.pumpAndSettle();
+    expect(find.text('Não foi possível abrir o Correio UFMG.'), findsOneWidget);
+  });
 }
 
 class _Campus implements CampusSelectionGateway {

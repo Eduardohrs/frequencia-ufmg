@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../auth/auth_user.dart';
 import '../../data/campus_location.dart';
@@ -200,8 +201,12 @@ class AppSettingsPage extends StatelessWidget {
     this.onStudyPlan,
     this.campusSelection,
     this.onCampusChanged,
+    this.openExternalUri,
     super.key,
   });
+
+  /// The "Correio" link of the minhaUFMG portal: the institutional webmail.
+  static final ufmgMailUri = Uri.parse('https://correio.grude.ufmg.br');
   final AuthUser user;
   final AppLogger logger;
   final AutomaticAttendanceController? attendance;
@@ -210,6 +215,23 @@ class AppSettingsPage extends StatelessWidget {
   final VoidCallback? onStudyPlan;
   final CampusSelectionGateway? campusSelection;
   final VoidCallback? onCampusChanged;
+  final Future<bool> Function(Uri uri)? openExternalUri;
+
+  Future<void> _openUfmgMail(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var opened = false;
+    try {
+      opened = await (openExternalUri ?? _openExternal)(ufmgMailUri);
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Não foi possível abrir o Correio UFMG.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Ajustes')),
@@ -283,6 +305,14 @@ class AppSettingsPage extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onStudyPlan,
               ),
+            ListTile(
+              leading: const Icon(Icons.mail_outline),
+              key: const Key('settings-ufmg-mail'),
+              title: const Text('Correio UFMG'),
+              subtitle: const Text('Abrir o e-mail @ufmg.br no navegador'),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: () => _openUfmgMail(context),
+            ),
             const SizedBox(height: 24),
             TextButton.icon(
               onPressed: onSignOut,
@@ -398,3 +428,6 @@ class _CampusPickerState extends State<_CampusPicker> {
           ),
   );
 }
+
+Future<bool> _openExternal(Uri uri) =>
+    launchUrl(uri, mode: LaunchMode.externalApplication);
