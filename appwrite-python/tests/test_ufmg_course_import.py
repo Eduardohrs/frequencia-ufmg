@@ -29,6 +29,7 @@ def _payload() -> dict[str, object]:
                 "semestreLetivo": "2026/2",
                 "dataInicialSemestre": "01/07/2026",
                 "dataFinalSemestre": "31/12/2026",
+                "numeroDoRegistro": "2021043210",
                 "matriculas": [
                     {
                         "turma": {
@@ -114,6 +115,7 @@ def test_client_reads_only_enrollment_fields_and_never_exposes_the_token() -> No
             "starts_on": "2026-07-01T00:00:00Z",
             "ends_on": "2026-12-31T00:00:00Z",
             "meetings": [{"weekday": 1, "start_minutes": 450, "lesson_count": 2}],
+            "numero_do_registro": "2021043210",
         },
         {
             "code": "LA631",
@@ -123,6 +125,7 @@ def test_client_reads_only_enrollment_fields_and_never_exposes_the_token() -> No
             "starts_on": "2026-07-01T00:00:00Z",
             "ends_on": "2026-12-31T00:00:00Z",
             "meetings": [{"weekday": 3, "start_minutes": 1140, "lesson_count": 4}],
+            "numero_do_registro": "2021043210",
         },
     ]
     request, timeout = calls[0]
@@ -297,6 +300,20 @@ def test_client_rejects_duplicate_and_unbounded_schedules() -> None:
                     json.dumps(_payload).encode()
                 )
             ).fetch("private-token")
+
+
+def test_parser_extracts_the_registration_number_defensively() -> None:
+    payload = _payload()
+    # Period-level value is not all digits, so it is ignored; each matricula may
+    # carry its own, best-effort, and a non-numeric one stays None.
+    payload["listaObj"][0]["numeroDoRegistro"] = "not-digits"  # type: ignore[index]
+    payload["listaObj"][0]["matriculas"][0]["numeroDoRegistro"] = 20210432  # type: ignore[index]
+    payload["listaObj"][0]["matriculas"][1]["numeroDoRegistro"] = True  # type: ignore[index]
+
+    courses = _parse_courses(payload)
+
+    assert courses[0]["numero_do_registro"] == "20210432"
+    assert courses[1]["numero_do_registro"] is None
 
 
 def test_parser_rejects_all_remaining_bounded_edges() -> None:

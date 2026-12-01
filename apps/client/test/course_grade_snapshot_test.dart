@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frequencia_ufmg/data/course_diario_snapshot.dart';
 import 'package:frequencia_ufmg/data/course_grade_snapshot.dart';
 import 'package:frequencia_ufmg/data/document_store.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
@@ -60,11 +61,229 @@ Map<String, Object?> firestoreSnapshot({bool withItems = true}) => {
   },
 };
 
+Map<String, Object?> assessmentJson({
+  Object? order = 1,
+  Object? name = 'Prova 1',
+  Object? dateIso = '2026-11-20T14:00:00',
+  Object? maxValue = 100,
+  Object? weight = 2,
+  Object? type = 'Prova',
+  Object? grade = 85,
+  Object? isPublic = true,
+}) => {
+  'order': order,
+  'name': name,
+  'date_iso': dateIso,
+  'max_value': maxValue,
+  'weight': weight,
+  'type': type,
+  'grade': grade,
+  'public': isPublic,
+};
+
+Map<String, Object?> firestoreDiario({
+  List<Map<String, Object?>>? assessments,
+  Object? finalSituationCode = '1',
+  Object? finalSituationDescription = 'APROVADO',
+  Object? totalFaltas = 4,
+  Object? absenceFraction = 0.25,
+  String term = '2026-2',
+}) => {
+  'schemaVersion': 1,
+  'term': term,
+  'capturedAt': Timestamp.fromDate(captured),
+  'assessmentsJson': jsonEncode({
+    'assessments':
+        assessments ??
+        [
+          assessmentJson(),
+          assessmentJson(name: 'Prova 2', grade: null, dateIso: null),
+        ],
+  }),
+  'assessmentsHash': 'a' * 64,
+  'finalSituationCode': finalSituationCode,
+  'finalSituationDescription': finalSituationDescription,
+  'totalFaltas': totalFaltas,
+  'absenceFraction': absenceFraction,
+};
+
 void main() {
   setUp(
     () => SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty(),
   );
+
+  test('decodes the Diário per-assessment snapshot without faking grades', () {
+    final snapshot = DiarioGradeSnapshot.fromFirestore(firestoreDiario());
+
+    expect(snapshot.term, '2026-2');
+    expect(snapshot.capturedAt, captured);
+    expect(snapshot.assessments, hasLength(2));
+    expect(snapshot.graded.map((a) => a.name), ['Prova 1']);
+    expect(snapshot.ungraded.map((a) => a.name), ['Prova 2']);
+    final first = snapshot.graded.first;
+    expect(first.grade, 85.0);
+    expect(first.maxValue, 100.0);
+    expect(first.weight, 2.0);
+    expect(first.type, 'Prova');
+    expect(first.isPublic, isTrue);
+    expect(first.date, DateTime(2026, 11, 20, 14));
+    expect(snapshot.ungraded.first.date, isNull);
+    expect(snapshot.finalSituationCode, '1');
+    expect(snapshot.finalSituationDescription, 'APROVADO');
+    expect(snapshot.totalFaltas, 4);
+    expect(snapshot.absenceFraction, 0.25);
+
+    final roundTrip = DiarioGradeSnapshot.fromJson(
+      Map<String, Object?>.from(jsonDecode(jsonEncode(snapshot)) as Map),
+    );
+    expect(jsonEncode(roundTrip), jsonEncode(snapshot));
+  });
+
+  test('accepts a Diário snapshot with every optional field null', () {
+    final snapshot = DiarioGradeSnapshot.fromFirestore(
+      firestoreDiario(
+        assessments: [assessmentJson(maxValue: null, weight: null, type: null)],
+        finalSituationCode: null,
+        finalSituationDescription: null,
+        totalFaltas: null,
+        absenceFraction: null,
+      ),
+    );
+    expect(snapshot.finalSituationCode, isNull);
+    expect(snapshot.finalSituationDescription, isNull);
+    expect(snapshot.totalFaltas, isNull);
+    expect(snapshot.absenceFraction, isNull);
+    final assessment = snapshot.assessments.single;
+    expect(assessment.maxValue, isNull);
+    expect(assessment.weight, isNull);
+    expect(assessment.type, isNull);
+    expect(
+      DiarioGradeSnapshot.fromJson(
+        Map<String, Object?>.from(jsonDecode(jsonEncode(snapshot)) as Map),
+      ).assessments,
+      hasLength(1),
+    );
+  });
+
+  test('rejects Diário values outside the contract', () {
+    final invalid = <Map<String, Object?>>[
+      {...firestoreDiario(), 'schemaVersion': 2},
+      {...firestoreDiario(), 'term': '2026-3'},
+      {...firestoreDiario(), 'capturedAt': '2026-09-21'},
+      {...firestoreDiario(), 'assessmentsJson': 7},
+      {...firestoreDiario(), 'totalFaltas': '4'},
+      {...firestoreDiario(), 'absenceFraction': '0.25'},
+      {...firestoreDiario(), 'finalSituationCode': ''},
+      {
+        ...firestoreDiario(),
+        'assessmentsJson': jsonEncode({'assessments': 'nope'}),
+      },
+      for (final bad in [
+        assessmentJson(order: '1'),
+        assessmentJson(name: 7),
+        assessmentJson(name: ''),
+        assessmentJson(grade: 'x'),
+        assessmentJson(maxValue: 'x'),
+        assessmentJson(weight: 'x'),
+        assessmentJson(isPublic: 'yes'),
+        assessmentJson(dateIso: ''),
+      ])
+        {
+          ...firestoreDiario(),
+          'assessmentsJson': jsonEncode({
+            'assessments': [bad],
+          }),
+        },
+    ];
+    for (final data in invalid) {
+      expect(
+        () => DiarioGradeSnapshot.fromFirestore(data),
+        throwsFormatException,
+        reason: '$data',
+      );
+    }
+  });
+
+  group('diário repository', () {
+    late _Store store;
+    late _Logger logger;
+    late FirestoreCourseGradeRepository repository;
+
+    setUp(() {
+      store = _Store();
+      logger = _Logger();
+      repository = FirestoreCourseGradeRepository(
+        userId: 'owner',
+        store: store,
+        logger: logger,
+      );
+    });
+
+    test(
+      'reads the Diário source document and caches it per account',
+      () async {
+        store.documents = [
+          StoredDocument(id: 'moodle', data: firestoreSnapshot()),
+          StoredDocument(id: 'diario', data: firestoreDiario()),
+        ];
+
+        final snapshot = await repository.readDiarioGrades('poo');
+
+        expect(store.listed, ['users/owner/courses/poo/gradeSnapshots']);
+        expect(snapshot!.graded.first.grade, 85.0);
+        expect(logger.events, ['course_grades_read_succeeded']);
+        final cached = await CourseDiarioSnapshotCache().read('owner', 'poo');
+        expect(cached!.graded.first.grade, 85.0);
+        expect(await CourseDiarioSnapshotCache().read('other', 'poo'), isNull);
+      },
+    );
+
+    test('offline reading falls back to the saved Diário copy', () async {
+      store.documents = [StoredDocument(id: 'diario', data: firestoreDiario())];
+      await repository.readDiarioGrades('poo');
+      store.error = StateError('offline');
+
+      final snapshot = await repository.readDiarioGrades('poo');
+
+      expect(snapshot!.capturedAt, captured);
+      expect(logger.errors, ['course_grades_read']);
+    });
+
+    test('without a saved Diário copy the failure propagates', () async {
+      store.error = StateError('offline');
+      await expectLater(repository.readDiarioGrades('poo'), throwsStateError);
+    });
+
+    test('a removed Diário snapshot clears the saved copy', () async {
+      store.documents = [StoredDocument(id: 'diario', data: firestoreDiario())];
+      await repository.readDiarioGrades('poo');
+      store.documents = [];
+
+      expect(await repository.readDiarioGrades('poo'), isNull);
+      expect(await CourseDiarioSnapshotCache().read('owner', 'poo'), isNull);
+    });
+
+    test('a Diário cache write failure does not hide the grades', () async {
+      store.documents = [StoredDocument(id: 'diario', data: firestoreDiario())];
+      final failing = FirestoreCourseGradeRepository(
+        userId: 'owner',
+        store: store,
+        logger: logger,
+        diarioCache: CourseDiarioSnapshotCache(
+          preferences: _FailingPreferences(),
+        ),
+      );
+
+      expect(
+        (await failing.readDiarioGrades('poo'))!.assessments,
+        hasLength(2),
+      );
+      expect(logger.errors, ['course_grades_cache_write']);
+      store.error = StateError('offline');
+      await expectLater(failing.readDiarioGrades('poo'), throwsStateError);
+    });
+  });
 
   test('decodes totals and items without turning missing grades into zero', () {
     final snapshot = MoodleGradeSnapshot.fromFirestore(firestoreSnapshot());

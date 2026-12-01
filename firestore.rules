@@ -352,6 +352,35 @@ service cloud.firestore {
             && data.itemsCapturedAt is timestamp));
     }
 
+    // The Diário de Classe per-assessment snapshot is written whole on every
+    // SIGA refresh that could read the discipline from the Diário mobile API.
+    function isValidDiarioGradeSnapshot(data) {
+      return hasExactFields(data, [
+          'schemaVersion', 'term', 'capturedAt', 'assessmentsJson', 'assessmentsHash',
+          'finalSituationCode', 'finalSituationDescription', 'totalFaltas', 'absenceFraction'
+        ])
+        && data.schemaVersion == 1
+        && data.term is string
+        && data.term.matches('^20[2-9][0-9]-[12]$')
+        && data.capturedAt is timestamp
+        && data.assessmentsJson is string
+        && data.assessmentsJson.size() >= 2
+        && data.assessmentsJson.size() <= 100000
+        && data.assessmentsHash is string
+        && data.assessmentsHash.matches('^[0-9a-f]{64}$')
+        && (data.finalSituationCode == null
+          || (data.finalSituationCode is string && data.finalSituationCode.size() <= 100))
+        && (data.finalSituationDescription == null
+          || (data.finalSituationDescription is string
+            && data.finalSituationDescription.size() <= 100))
+        && (data.totalFaltas == null
+          || (data.totalFaltas is int && data.totalFaltas >= 0 && data.totalFaltas <= 100000))
+        // Fraction of course hours missed (0-1), not an attendance percent.
+        && (data.absenceFraction == null
+          || (data.absenceFraction is number
+            && data.absenceFraction >= 0 && data.absenceFraction <= 1));
+    }
+
     // Moodle course announcements are a source-scoped snapshot written whole
     // on every sync that could read all of the discipline's Moodle courses.
     function isValidMoodleNoticeSnapshot(data) {
@@ -440,16 +469,17 @@ service cloud.firestore {
       match /gradeSnapshots/{sourceId} {
         allow read, delete: if owns(userId);
         allow create: if owns(userId)
-          && sourceId == 'moodle'
           && exists(/databases/$(database)/documents/users/$(userId)/courses/$(courseId))
-          && isValidMoodleGradeSnapshot(request.resource.data);
+          && ((sourceId == 'moodle' && isValidMoodleGradeSnapshot(request.resource.data))
+            || (sourceId == 'diario' && isValidDiarioGradeSnapshot(request.resource.data)));
         // An older, slower sync must not overwrite a newer capture.
         allow update: if owns(userId)
-          && sourceId == 'moodle'
-          && isValidMoodleGradeSnapshot(request.resource.data)
           && request.resource.data.capturedAt >= resource.data.capturedAt
-          && (!('itemsCapturedAt' in resource.data)
-            || request.resource.data.itemsCapturedAt >= resource.data.itemsCapturedAt);
+          && ((sourceId == 'moodle'
+              && isValidMoodleGradeSnapshot(request.resource.data)
+              && (!('itemsCapturedAt' in resource.data)
+                || request.resource.data.itemsCapturedAt >= resource.data.itemsCapturedAt))
+            || (sourceId == 'diario' && isValidDiarioGradeSnapshot(request.resource.data)));
       }
 
       match /noticeSnapshots/{sourceId} {

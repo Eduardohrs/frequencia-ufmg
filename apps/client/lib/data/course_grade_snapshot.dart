@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../observability/app_logger.dart';
 import '../observability/audited_operation.dart';
 import '../observability/operation_diagnostics.dart';
+import 'course_diario_snapshot.dart';
 import 'document_store.dart';
 import 'firestore_schema.dart';
 
@@ -285,6 +286,11 @@ DateTime _timestamp(Object? value) {
 abstract interface class CourseGradeRepository {
   /// Returns the saved Moodle grades, or `null` when none were saved yet.
   Future<MoodleGradeSnapshot?> readMoodleGrades(String courseId);
+
+  /// Returns the saved Diário per-assessment grades, or `null` when none were
+  /// saved yet. Independent of [readMoodleGrades]: one source never blocks the
+  /// other.
+  Future<DiarioGradeSnapshot?> readDiarioGrades(String courseId);
 }
 
 /// Account/course scoped copy for offline reading.
@@ -320,12 +326,68 @@ final class FirestoreCourseGradeRepository implements CourseGradeRepository {
     required this.store,
     required this.logger,
     CourseGradeSnapshotCache? cache,
-  }) : _cache = cache ?? CourseGradeSnapshotCache();
+    CourseDiarioSnapshotCache? diarioCache,
+  }) : _cache = cache ?? CourseGradeSnapshotCache(),
+       _diarioCache = diarioCache ?? CourseDiarioSnapshotCache();
 
   final String userId;
   final DocumentStore store;
   final AppLogger logger;
   final CourseGradeSnapshotCache _cache;
+  final CourseDiarioSnapshotCache _diarioCache;
+
+  @override
+  Future<DiarioGradeSnapshot?> readDiarioGrades(String courseId) async {
+    final watch = Stopwatch()..start();
+    final fields = <String, Object>{
+      'operation_id': newCorrelationId('course_grades'),
+      'course_id': courseId,
+      'source': 'diario',
+      'stage': 'store_read',
+    };
+    try {
+      final documents = await store.list(
+        '${FirestoreSchema.courseDocument(userId, courseId)}/gradeSnapshots',
+      );
+      fields['stage'] = 'grade_snapshot_decode';
+      final document = documents.where((item) => item.id == 'diario');
+      final snapshot = document.isEmpty
+          ? null
+          : DiarioGradeSnapshot.fromFirestore(document.first.data);
+      fields['stage'] = 'cache_write';
+      try {
+        await _diarioCache.write(userId, courseId, snapshot);
+      } catch (error, stack) {
+        recordOperationalFailure(
+          logger,
+          error,
+          stack,
+          'course_grades_cache_write',
+          fields,
+          failureCode: 'course_grades_cache_write_failed',
+        );
+      }
+      emitOperationalEvent(logger, 'course_grades_read_succeeded', {
+        ...fields,
+        'stage': 'grade_snapshot_read',
+        'duration_ms': watch.elapsedMilliseconds,
+        'assessment_count': snapshot?.assessments.length ?? 0,
+        'graded_count': snapshot?.graded.length ?? 0,
+      });
+      return snapshot;
+    } catch (error, stack) {
+      final cached = await _diarioCache
+          .read(userId, courseId)
+          .catchError((Object _) => null);
+      recordOperationalFailure(logger, error, stack, 'course_grades_read', {
+        ...fields,
+        'duration_ms': watch.elapsedMilliseconds,
+        'retained_previous': cached != null,
+      }, failureCode: 'course_grades_read_failed');
+      if (cached == null) rethrow;
+      return cached;
+    }
+  }
 
   @override
   Future<MoodleGradeSnapshot?> readMoodleGrades(String courseId) async {

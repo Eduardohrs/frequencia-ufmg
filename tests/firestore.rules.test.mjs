@@ -933,6 +933,87 @@ describe("Moodle grade snapshots", () => {
   });
 });
 
+describe("Diário grade snapshots", () => {
+  const diarioPath = (userId, sourceId = "diario") =>
+    `${coursePath(userId)}/gradeSnapshots/${sourceId}`;
+  const capturedAt = Timestamp.fromDate(new Date("2026-09-21T14:13:20Z"));
+  const later = Timestamp.fromDate(new Date("2026-09-22T14:13:20Z"));
+  const snapshot = (overrides = {}) => ({
+    schemaVersion: 1,
+    term: "2026-2",
+    capturedAt,
+    assessmentsJson: '{"assessments":[]}',
+    assessmentsHash: "a".repeat(64),
+    finalSituationCode: "1",
+    finalSituationDescription: "APROVADO",
+    totalFaltas: 4,
+    absenceFraction: 0.25,
+    ...overrides,
+  });
+
+  test("are owner-only, source-scoped and require the course", async () => {
+    await assertFails(setDoc(doc(dbFor("alice"), diarioPath("alice")), snapshot()));
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), diarioPath("alice"));
+    await assertSucceeds(setDoc(own, snapshot()));
+    await assertSucceeds(getDoc(own));
+    await assertFails(getDoc(doc(dbFor("bob"), diarioPath("alice"))));
+    await assertFails(getDoc(doc(anonymousDb(), diarioPath("alice"))));
+    await assertFails(setDoc(doc(dbFor("bob"), diarioPath("alice")), snapshot()));
+    // A Diário-shaped snapshot never validates under the 'moodle' source id.
+    await assertFails(setDoc(doc(dbFor("alice"), diarioPath("alice", "moodle")), snapshot()));
+    await assertSucceeds(deleteDoc(own));
+  });
+
+  test("accept null optional fields", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), diarioPath("alice"));
+    await assertSucceeds(
+      setDoc(own, snapshot({
+        finalSituationCode: null,
+        finalSituationDescription: null,
+        totalFaltas: null,
+        absenceFraction: null,
+      })),
+    );
+  });
+
+  test("reject fields, values and sizes outside the contract", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), diarioPath("alice"));
+    const invalid = [
+      snapshot({ schemaVersion: 2 }),
+      snapshot({ term: "2026-3" }),
+      snapshot({ capturedAt: "2026-09-21" }),
+      snapshot({ assessmentsJson: "" }),
+      snapshot({ assessmentsJson: "x".repeat(100001) }),
+      snapshot({ assessmentsHash: "nope" }),
+      snapshot({ finalSituationCode: 1 }),
+      snapshot({ finalSituationCode: "x".repeat(101) }),
+      snapshot({ finalSituationDescription: 7 }),
+      snapshot({ totalFaltas: -1 }),
+      snapshot({ totalFaltas: "4" }),
+      snapshot({ absenceFraction: 1.5 }),
+      snapshot({ absenceFraction: "0.25" }),
+      { ...snapshot(), extra: "x" },
+      withoutField(snapshot(), "assessmentsJson"),
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(own, data));
+    }
+  });
+
+  test("never let an older capture overwrite a newer one", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), diarioPath("alice"));
+    await assertSucceeds(setDoc(own, snapshot({ capturedAt: later })));
+    await assertFails(updateDoc(own, { capturedAt }));
+    await assertSucceeds(
+      setDoc(own, snapshot({ capturedAt: later, absenceFraction: 0.1 })),
+    );
+  });
+});
+
 describe("SIGA study plan snapshot", () => {
   const path = (userId, id = "current") => `users/${userId}/studyPlan/${id}`;
   const snapshot = (overrides = {}) => ({

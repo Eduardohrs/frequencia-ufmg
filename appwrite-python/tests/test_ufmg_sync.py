@@ -409,3 +409,31 @@ def test_study_plan_is_joined_even_when_an_import_fails() -> None:
         service.sync_siga("user", now=10)
     service.join_side_work()
     assert len(study_plan.calls) == 1
+
+
+def test_siga_refresh_reads_the_diario_grades_in_parallel_with_the_study_plan() -> None:
+    study_plan = _StudyPlan()
+    study_plan.release.set()
+    diario = _StudyPlan()
+    diario.release.set()
+    sessions = _Sessions(UFMGSession("private-token", 1, 99))
+    courses = _CourseImporter()
+    schedules = _ScheduleImporter(courses)
+    service = UFMGSyncService(
+        sessions,
+        _Enrollments([_enrollment()]),
+        courses,
+        schedules,
+        _DateImporter(schedules),
+        clock=lambda: datetime(2026, 8, 10, 12, tzinfo=UTC),
+        study_plan=study_plan,
+        diario_grades=diario,
+    )
+
+    result = service.sync_siga("user", now=10)
+    service.join_side_work()
+
+    expected = ("private-token", [_enrollment()], "2026-08-10T12:00:00Z")
+    assert study_plan.calls == [expected]
+    assert diario.calls == [expected]
+    assert set(result) == {"courses", "schedules", "checked_at", "next_automatic_sync_at"}

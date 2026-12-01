@@ -61,6 +61,11 @@ from credential_lifetime import (  # noqa: E402
     LifetimeTrackingUFMGSessionStore,
     lifetime_recorder,
 )
+from diario_grade_snapshot import (  # noqa: E402
+    DiarioGradeSnapshotRepository,
+    DiarioGradeSnapshotService,
+)
+from diario_grades import DiarioGradesClient  # noqa: E402
 from draft_repository import DraftRepository  # noqa: E402
 from firebase_app_check import (  # noqa: E402
     FirebaseAppIdentity,
@@ -2880,6 +2885,11 @@ def _unified_academic_sync_service(
         study_plan=SigaStudyPlanSync(
             SigaStudyPlanClient(telemetry=telemetry),
             StudyPlanRepository(firestore),
+            telemetry=telemetry,
+        ),
+        diario_grades=DiarioGradeSnapshotService(
+            DiarioGradesClient(telemetry=telemetry),
+            DiarioGradeSnapshotRepository(firestore),
             telemetry=telemetry,
         ),
     )
