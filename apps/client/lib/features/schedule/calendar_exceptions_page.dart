@@ -824,7 +824,9 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
                       enabled:
                           !(_lessons == QuantidadeAulas.one &&
                               value == NumeroChamadas.two),
-                      child: Text('${value.value} chamadas'),
+                      child: Text(
+                        '${value.value} ${value.value == 1 ? 'chamada' : 'chamadas'}',
+                      ),
                     ),
                 ],
                 onChanged: _saving
