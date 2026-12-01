@@ -123,7 +123,6 @@ MOODLE_ACTIVITY_SNAPSHOT: Final = {
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (core_course_get_contents)",
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (mod_assign_get_assignments, conditional)",
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (mod_quiz_get_quizzes_by_courses, conditional)",
-        "GET https://virtual.ufmg.br/{term_path}/mod/{assign|quiz}/view.php?id={cmid} (HTML fallback only)",
     ],
     "response_fields_used": [
         "course-state.data.cm[].id|module|name|url|uservisible",
@@ -133,7 +132,7 @@ MOODLE_ACTIVITY_SNAPSHOT: Final = {
         "contents[].contents[].type|filename|fileurl",
         "assignments[].cmid|name|intro|activity|introattachments|activityattachments|allowsubmissionsfromdate|duedate|cutoffdate|gradingduedate",
         "quizzes[].coursemodule|name|intro|contents|timeopen|timeclose",
-        "HTML activity parser output: description|dates_text|has_due_date|submission_state|submission_text|attachments",
+        "mod_assign_get_submission_status[].lastattempt.submission.status|lastattempt.teamsubmission.status (student state; one request per assignment)",
     ],
     "field_mapping": [
         {"from": "cm[].id|module|name|url", "to": "snapshot.activities[].source_id|kind|title|url", "use": "activity index"},
@@ -141,7 +140,7 @@ MOODLE_ACTIVITY_SNAPSHOT: Final = {
         {"from": "bulk/module descriptions", "to": "snapshot.activities[].description", "use": "offline detail"},
         {"from": "dates or allowsubmissions*/due*/time*", "to": "snapshot.activities[].dates_text|has_due_date", "use": "activity deadlines"},
         {"from": "intro/activity attachments and contents", "to": "snapshot.activities[].attachments", "use": "direct Moodle download links"},
-        {"from": "HTML submission fields", "to": "snapshot.activities[].submission_state|submission_text", "use": "student-specific state when bulk lacks it"},
+        {"from": "mod_assign_get_submission_status[].lastattempt.submission.status|lastattempt.teamsubmission.status", "to": "snapshot.activities[].submission_state|submission_text", "use": "student-specific assignment status; API failure is reported, never replaced by an HTML request"},
     ],
     "destinations": [
         {
@@ -155,7 +154,7 @@ MOODLE_ACTIVITY_SNAPSHOT: Final = {
             "consumer": "activity cards, deadlines and direct file opening",
         },
     ],
-    "overlap_policy": "The calendar owns academicDates agenda records; the activity snapshot owns activity details and links. A due date may be represented in both views but is not written twice into the same collection.",
+    "overlap_policy": "The calendar owns academicDates agenda records; the activity snapshot owns activity details and links. A due date may be represented in both views but is not written twice into the same collection. Activity details and submission status use structured Moodle services only; a failed required structured response fails that course snapshot and preserves its previous snapshot.",
 }
 
 
