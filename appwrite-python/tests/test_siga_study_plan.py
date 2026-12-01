@@ -385,6 +385,9 @@ def client_for(opener: Any, **options: Any) -> SigaStudyPlanClient:
         jars.append(jar)
         return opener
 
+    # One plan at a time keeps the shared fake's request order deterministic;
+    # the parallel path has its own test with one opener per session.
+    options.setdefault("parallel_plans", 1)
     client = SigaStudyPlanClient(opener_factory=factory, **options)
     client.jars = jars  # type: ignore[attr-defined]
     return client
@@ -446,10 +449,85 @@ def test_reads_current_and_simulated_plans_without_sending_any_command() -> None
     assert opener.forms[2]["javax.faces.ViewState"] == "j_id3"
     assert client.requests == 10 and client.response_bytes > 0
     assert set(opener.timeouts) == {12}
-    (jar,) = client.jars  # type: ignore[attr-defined]
-    assert [(c.name, c.value, c.domain, c.secure) for c in jar] == [
-        ("LtpaToken2", "ltpa-secret", ".ufmg.br", True)
+    # Each plan has its own SIGA session, built from the same LTPA only.
+    assert len(client.jars) == 2  # type: ignore[attr-defined]
+    for jar in client.jars:  # type: ignore[attr-defined]
+        assert [(c.name, c.value, c.domain, c.secure) for c in jar] == [
+            ("LtpaToken2", "ltpa-secret", ".ufmg.br", True)
+        ]
+
+
+def test_loads_plans_in_parallel_sessions_with_identical_results() -> None:
+    listing = list_page(current="101", simulated=("201", "202"), disabled=())
+    details = {
+        "101": detail_page(),
+        "201": detail_page(state="SIMULADO"),
+        "202": detail_page(state="SIMULADO"),
+    }
+    sequential = client_for(FakeOpener(lists=[listing], details=details))
+    expected = sequential.fetch("ltpa-secret")
+    openers: list[FakeOpener] = []
+
+    def factory(jar: Any) -> Any:
+        openers.append(FakeOpener(lists=[listing], details=details))
+        return openers[-1]
+
+    parallel = SigaStudyPlanClient(opener_factory=factory)
+    plans = parallel.fetch("ltpa-secret")
+
+    assert plans == expected
+    assert [plan["kind"] for plan in plans] == ["vigente", "simulado", "simulado"]
+    # Three sessions: each opens the list, then only its own plan.
+    assert len(openers) == 3
+    assert [[form["id"] for form in o.forms if "id" in form] for o in openers] == [
+        ["101"],
+        ["201"],
+        ["202"],
     ]
+    # Same requests as one plan at a time: every later plan reopens the list.
+    assert parallel.requests == sequential.requests
+    assert parallel.response_bytes > 0
+
+
+def test_a_failed_parallel_plan_fails_the_read_and_counts_every_request() -> None:
+    listing = list_page(current="101", simulated=("201",), disabled=())
+    openers: list[FakeOpener] = []
+
+    def factory(jar: Any) -> Any:
+        lists = [listing] if not openers else ["<html>login</html>"]
+        openers.append(FakeOpener(lists=lists))
+        return openers[-1]
+
+    client = SigaStudyPlanClient(opener_factory=factory)
+    with pytest.raises(InvalidStudyPlanPage):
+        client.fetch("t")
+    assert client.requests == sum(len(o.paths) for o in openers)
+
+
+def test_a_redirected_second_session_list_is_rejected() -> None:
+    listing = list_page(current="101", simulated=("201",), disabled=())
+    calls: list[int] = []
+
+    def factory(jar: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            return FakeOpener(lists=[listing])
+
+        def moved(request: Request, fields: dict[str, str]) -> FakeResponse:
+            return FakeResponse("<html/>", url=HOST + "/aluno-grad/outra.seam")
+
+        return FakeOpener(override=moved)
+
+    with pytest.raises(InvalidStudyPlanPage) as raised:
+        SigaStudyPlanClient(opener_factory=factory, parallel_plans=1).fetch("t")
+    assert raised.value.reason == "unexpected_list_redirect"
+
+
+def test_no_selectable_plan_makes_no_further_requests() -> None:
+    opener = FakeOpener(lists=[list_page(current=None, simulated=(), disabled=())])
+    client = client_for(opener)
+    assert client.fetch("t") == []
+    assert client.requests == 1
 
 
 def test_reads_at_most_three_simulated_plans_and_no_current_plan() -> None:

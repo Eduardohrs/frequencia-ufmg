@@ -18,6 +18,7 @@ admits the navigation fields above; anything else raises before sending.
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from http.cookiejar import Cookie, CookieJar
@@ -550,10 +551,16 @@ class SigaStudyPlanClient:
         opener_factory: Callable[[CookieJar], _Opener] = default_opener,
         timeout_seconds: float = 12,
         budget_seconds: float = 40,
+        parallel_plans: int = 4,
         clock: Callable[[], float] = monotonic,
     ) -> None:
-        if not 1 <= timeout_seconds <= 20 or not 5 <= budget_seconds <= 90:
+        if (
+            not 1 <= timeout_seconds <= 20
+            or not 5 <= budget_seconds <= 90
+            or not 1 <= parallel_plans <= 1 + _MAX_SIMULATED_PLANS
+        ):
             raise ValueError("invalid SIGA study plan limits")
+        self._parallel = parallel_plans
         self._factory = opener_factory
         self._timeout = timeout_seconds
         self._budget = budget_seconds
@@ -562,33 +569,58 @@ class SigaStudyPlanClient:
         self.response_bytes = 0
 
     def fetch(self, token: str) -> list[dict[str, object]]:
-        http = _Http(
-            self._factory(ltpa_jar(token)),
-            timeout=self._timeout,
-            deadline=self._clock() + self._budget,
-            clock=self._clock,
-        )
-        try:
-            return self._fetch(http)
-        finally:
-            self.requests = http.requests
-            self.response_bytes = http.response_bytes
+        deadline = self._clock() + self._budget
+        sessions: list[_Http] = []
 
-    def _fetch(self, http: _Http) -> list[dict[str, object]]:
-        listing = http.get(LIST_PATH)
+        def session() -> _Http:
+            # Every plan gets its own SIGA session (fresh cookie jar from the
+            # same LTPA): SIGA serializes the JSF requests of one session, so
+            # separate sessions let the plans load side by side.
+            http = _Http(
+                self._factory(ltpa_jar(token)),
+                timeout=self._timeout,
+                deadline=deadline,
+                clock=self._clock,
+            )
+            sessions.append(http)
+            return http
+
+        try:
+            return self._fetch(session)
+        finally:
+            self.requests = sum(http.requests for http in sessions)
+            self.response_bytes = sum(http.response_bytes for http in sessions)
+
+    def _fetch(self, session: Callable[[], _Http]) -> list[dict[str, object]]:
+        first = session()
+        listing = first.get(LIST_PATH)
         if listing.path != LIST_PATH:
             raise InvalidStudyPlanPage("unexpected_list_redirect")
         view_state, references = parse_plan_list(listing.text)
         selected = [plan for plan in references if plan.kind == "vigente"] + [
             plan for plan in references if plan.kind == "simulado"
         ][:_MAX_SIMULATED_PLANS]
-        plans: list[dict[str, object]] = []
-        for position, reference in enumerate(selected):
+        if not selected:
+            return []
+        # Open sessions on this thread so request accounting stays exact.
+        https = [first] + [session() for _ in selected[1:]]
+
+        def load(position: int) -> dict[str, object]:
+            http = https[position]
+            state = view_state
             if position:
                 listing = http.get(LIST_PATH)
-                view_state, _ = parse_plan_list(listing.text)
-            plans.append(self._plan(http, view_state, reference))
-        return plans
+                if listing.path != LIST_PATH:
+                    raise InvalidStudyPlanPage("unexpected_list_redirect")
+                state, _ = parse_plan_list(listing.text)
+            return self._plan(http, state, selected[position])
+
+        if self._parallel == 1:
+            return [load(position) for position in range(len(selected))]
+        with ThreadPoolExecutor(
+            max_workers=min(self._parallel, len(selected)), thread_name_prefix="siga-study-plan"
+        ) as pool:
+            return list(pool.map(load, range(len(selected))))
 
     def _plan(self, http: _Http, view_state: str, reference: PlanReference) -> dict[str, object]:
         button = reference.button
