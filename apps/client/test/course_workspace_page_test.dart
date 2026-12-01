@@ -822,18 +822,64 @@ void main() {
   );
 
   testWidgets(
-    'focusActivityTitle opens the matching activity detail directly (CW03)',
+    'focusDateId opens that exact deadline, never an activity by title (CW03)',
     (tester) async {
       final gateway = _Gateway();
-      await tester.pumpWidget(_app(gateway, _Logs(), focus: 'Protótipo'));
+      gateway.dates
+        ..clear()
+        ..addAll([date('moodle-1', 'Protótipo'), date('moodle-2', 'Outro')]);
+      await tester.pumpWidget(_app(gateway, _Logs(), focus: 'moodle-2'));
       await tester.pumpAndSettle();
-      expect(find.text('Enunciado completo'), findsOneWidget);
-      expect(find.text('Nenhum envio feito'), findsOneWidget);
+      // Detail of the deadline with that source id, in its course context.
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Outro'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('POO'),
+        ),
+        findsOneWidget,
+      );
+      // The activity that shares a title with another deadline is not opened.
+      expect(find.text('Enunciado completo'), findsNothing);
+      // Editing is an explicit secondary action (CW04).
+      expect(
+        find.widgetWithText(OutlinedButton, 'Editar prazo'),
+        findsOneWidget,
+      );
     },
   );
 
+  testWidgets('focusDateId of a removed deadline explains it (CW03)', (
+    tester,
+  ) async {
+    final gateway = _Gateway();
+    await tester.pumpWidget(_app(gateway, _Logs(), focus: 'moodle-404'));
+    await tester.pumpAndSettle();
+    expect(find.text('Este prazo não está mais disponível.'), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Prova importada'), findsOneWidget);
+  });
+
+  testWidgets('focusDateId whose dates cannot load shows the failure', (
+    tester,
+  ) async {
+    final gateway = _Gateway()..datesError = StateError('offline');
+    await tester.pumpWidget(_app(gateway, _Logs(), focus: 'moodle-1'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Este prazo não está mais disponível.'), findsNothing);
+    expect(find.text('Tentar novamente'), findsOneWidget);
+  });
+
   testWidgets(
-    'deadlines list upcoming first, collapses history and shows linked submission state (CW05)',
+    'deadlines list upcoming first, collapses history, no title association (CW05)',
     (tester) async {
       final gateway = _Gateway();
       gateway.dates
@@ -871,7 +917,8 @@ void main() {
       expect(find.text('Histórico (1)'), findsOneWidget);
       expect(find.text('Prova antiga'), findsNothing);
       expect(find.text('Trabalho final'), findsOneWidget);
-      expect(find.textContaining('Envio: Nenhum envio feito'), findsOneWidget);
+      // A deadline is never tied to an activity just because titles match.
+      expect(find.textContaining('Envio:'), findsNothing);
       await tester.tap(find.text('Histórico (1)'));
       await tester.pumpAndSettle();
       expect(find.text('Prova antiga'), findsOneWidget);
@@ -901,7 +948,7 @@ void main() {
     },
   );
 
-  testWidgets('deadline detail shows the linked submission state (CW04/CW05)', (
+  testWidgets('deadline detail is primary and editing is secondary (CW04)', (
     tester,
   ) async {
     final gateway = _Gateway();
@@ -921,13 +968,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Prazos'));
     await tester.pumpAndSettle();
-    // subtitle do tile mostra o envio vinculado
-    expect(find.textContaining('Envio: Nenhum envio feito'), findsOneWidget);
     await tester.tap(find.text('Protótipo'));
     await tester.pumpAndSettle();
-    // detalhe repete o estado de envio
-    expect(find.text('Envio: Nenhum envio feito'), findsOneWidget);
-    expect(find.byKey(const Key('workspace-date-edit')), findsOneWidget);
+    expect(find.textContaining('Envio:'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Editar prazo'), findsOneWidget);
   });
 }
 
@@ -953,7 +997,7 @@ Widget _app(
     now: () => now,
     materialFileCache: files,
     userId: userId,
-    focusActivityTitle: focus,
+    focusDateId: focus,
     snapshotCache: cache,
     openExternalUri: open,
     datesCache: datesCache,

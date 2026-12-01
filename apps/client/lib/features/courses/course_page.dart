@@ -39,6 +39,7 @@ import '../../observability/operation_diagnostics.dart';
 import '../attendance/absence_dashboard_page.dart';
 import '../attendance/attendance_page.dart';
 import '../notifications/pending_center_page.dart';
+import '../schedule/calendar_exceptions_page.dart';
 import '../schedule/general_calendar_page.dart';
 import '../ufmg/ufmg_connection_page.dart';
 import '../ufmg/academic_sync_controller.dart';
@@ -1207,7 +1208,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
 
   Future<void> _openCourseActivities(
     CourseRecord course, {
-    String? activityTitle,
+    String? focusDateId,
   }) async {
     final gateway =
         widget.ufmgSessionGateway! as BackendAcademicWorkspaceGateway;
@@ -1220,7 +1221,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           logger: widget.logger,
           now: widget.now,
           userId: widget.user.id,
-          focusActivityTitle: activityTitle,
+          focusDateId: focusDateId,
           datesCache: overviewDatesCache(widget.overviewRepository, course.id),
           onOpenCalendar: () async => Navigator.of(context).pop(),
           onConnect: _openUFMGConnection,
@@ -1230,10 +1231,17 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
     if (mounted) await _load();
   }
 
+  /// A deadline opens its exact record (by source id) in the course
+  /// workspace; a lesson opens the calendar detail with the date actions.
   Future<void> _openUpcomingEntry(
     CourseRecord course,
     AgendaEntry entry,
   ) async {
+    if (entry.date case final date?
+        when widget.ufmgSessionGateway is BackendAcademicWorkspaceGateway) {
+      await _openCourseActivities(course, focusDateId: date.id);
+      return;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => GeneralCalendarPage(
@@ -1242,6 +1250,8 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
               ? _openCourseActivities
               : null,
           onChangeSessionStatus: _changeSessionStatus,
+          onOpenAttendance: _openAttendanceRecord,
+          onOpenLessons: _openLessons,
           logger: widget.logger,
           onOpenCourse: _openCourseHub,
           courses: _courses,
@@ -1269,6 +1279,8 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
               ? _openCourseActivities
               : null,
           onChangeSessionStatus: _changeSessionStatus,
+          onOpenAttendance: _openAttendanceRecord,
+          onOpenLessons: _openLessons,
           navigationState: _calendarNavigation,
           logger: widget.logger,
           onOpenCourse: _openCourseHub,
@@ -1652,7 +1664,34 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (mounted) await _loadPastPendingCount(_courses);
+    // Refresh the course summaries (absences, next class) and the alerts.
+    if (mounted) await _load();
+  }
+
+  Future<void> _openLessons(CourseRecord course, SessionRecord session) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'course'),
+        builder: (_) => CalendarExceptionsPage(
+          courseId: course.id,
+          courseName: course.displayName,
+          initialSessionId: session.id,
+          tracksAttendance: course.tracksAttendance,
+          otherCourses: [
+            for (final item in _courses)
+              if (item.id != course.id) item,
+          ],
+          repository: widget.sessionRepository,
+          logger: widget.logger,
+          location: tz.getLocation('America/Sao_Paulo'),
+          now: widget.now,
+          sessionGateway: widget.sessionGateway,
+          sessionWritesEnabled: widget.sessionWritesEnabled,
+          androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
+        ),
+      ),
+    );
+    if (mounted) await _load();
   }
 
   Future<String?> _save(CourseRecord? existing, CourseInput input) async {

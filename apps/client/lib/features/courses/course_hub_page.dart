@@ -21,6 +21,7 @@ import '../../observability/operation_diagnostics.dart';
 import '../attendance/absence_dashboard_page.dart';
 import '../activities/course_workspace_page.dart';
 import '../attendance/attendance_page.dart';
+import '../schedule/calendar_exceptions_page.dart';
 import '../schedule/course_schedule_page.dart';
 import '../schedule/general_calendar_page.dart';
 import '../ufmg/ufmg_connection_page.dart';
@@ -336,7 +337,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
         'course_code': _course.code,
       });
 
-  Future<void> _openAttendance() async {
+  Future<void> _openAttendance([SessionRecord? session]) async {
     _logNavigation('attendance');
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -353,7 +354,33 @@ class _CourseHubPageState extends State<CourseHubPage> {
           sessionWritesEnabled: widget.sessionWritesEnabled,
           androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
           initialSessions: _sessions,
-          initialSessionId: _firstPending?.id,
+          initialSessionId: session?.id ?? _firstPending?.id,
+        ),
+      ),
+    );
+    if (mounted) await _reloadSessions();
+  }
+
+  Future<void> _openLessons(SessionRecord session) async {
+    _logNavigation('lessons');
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CalendarExceptionsPage(
+          courseId: _course.id,
+          courseName: _course.displayName,
+          initialSessionId: session.id,
+          tracksAttendance: _course.tracksAttendance,
+          otherCourses: [
+            for (final item in widget.allCourses)
+              if (item.id != _course.id) item,
+          ],
+          repository: widget.sessionRepository,
+          logger: widget.logger,
+          location: _location,
+          now: widget.now,
+          sessionGateway: widget.sessionGateway,
+          sessionWritesEnabled: widget.sessionWritesEnabled,
+          androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
         ),
       ),
     );
@@ -381,6 +408,16 @@ class _CourseHubPageState extends State<CourseHubPage> {
     return null;
   }
 
+  /// Actions of this course run here; an entry of another course opens
+  /// that course instead of acting on the wrong one.
+  Future<void> _forCourse(
+    CourseRecord course,
+    Future<void> Function() action,
+  ) async {
+    if (course.id == _course.id) return action();
+    await widget.onOpenCourse?.call(course);
+  }
+
   Future<void> _openCalendar([AgendaEntry? event]) async {
     _logNavigation('calendar');
     await Navigator.of(context).push<void>(
@@ -390,12 +427,19 @@ class _CourseHubPageState extends State<CourseHubPage> {
           onOpenCourse: widget.onOpenCourse,
           onOpenActivities: _workspaceGateway == null
               ? null
-              : (_, {String? activityTitle}) => _openWorkspace(
-                  _workspaceGateway!,
-                  fromCalendar: true,
-                  activityTitle: activityTitle,
+              : (course, {String? focusDateId}) => _forCourse(
+                  course,
+                  () => _openWorkspace(
+                    _workspaceGateway!,
+                    fromCalendar: true,
+                    focusDateId: focusDateId,
+                  ),
                 ),
           onChangeSessionStatus: _changeSessionStatus,
+          onOpenAttendance: (course, session) =>
+              _forCourse(course, () => _openAttendance(session)),
+          onOpenLessons: (course, session) =>
+              _forCourse(course, () => _openLessons(session)),
           initialDate: event?.startsAt,
           logger: widget.logger,
           overviewUpdates: _localSessionsRefreshed
@@ -489,7 +533,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
   Future<void> _openWorkspace(
     BackendAcademicWorkspaceGateway gateway, {
     bool fromCalendar = false,
-    String? activityTitle,
+    String? focusDateId,
   }) async {
     _logNavigation('activities_and_plan');
     await Navigator.of(context).push<void>(
@@ -500,7 +544,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
           logger: widget.logger,
           now: widget.now,
           userId: widget.userId,
-          focusActivityTitle: activityTitle,
+          focusDateId: focusDateId,
           datesCache: () async => widget.datesByCourse[_course.id],
           onOpenCalendar: fromCalendar
               ? () async => Navigator.of(context).pop()

@@ -46,6 +46,8 @@ class GeneralCalendarPage extends StatefulWidget {
     this.onOpenCourse,
     this.onOpenActivities,
     this.onChangeSessionStatus,
+    this.onOpenAttendance,
+    this.onOpenLessons,
     this.initialDate,
     this.initialSessionsByCourse,
     this.overviewUpdates,
@@ -66,8 +68,17 @@ class GeneralCalendarPage extends StatefulWidget {
   final CalendarNavigationState? navigationState;
   final AppLogger? logger;
   final Future<void> Function(CourseRecord)? onOpenCourse;
-  final Future<void> Function(CourseRecord, {String? activityTitle})?
+
+  /// Opens the course workspace; [focusDateId] is the stable source id of
+  /// the deadline to show (never a title).
+  final Future<void> Function(CourseRecord, {String? focusDateId})?
   onOpenActivities;
+
+  /// Opens the attendance record of this exact session.
+  final Future<void> Function(CourseRecord, SessionRecord)? onOpenAttendance;
+
+  /// Opens "Aulas e reposições" positioned at this exact session.
+  final Future<void> Function(CourseRecord, SessionRecord)? onOpenLessons;
   final Future<void> Function(
     String courseId,
     String sessionId,
@@ -1009,11 +1020,49 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
                   )
                 else
                   Text('Tipo: ${_dateKindLabel(entry.session.date?.kind)}'),
+                if (entry.session.session case final session?) ...[
+                  if (widget.onOpenAttendance != null &&
+                      entry.course.tracksAttendance &&
+                      session.calendarStatus.requiresAttendance &&
+                      !session.startsAt.isAfter(widget.now()))
+                    TextButton(
+                      key: const Key('calendar-entry-attendance'),
+                      onPressed: () => _openSessionAction(
+                        sheet,
+                        entry,
+                        session,
+                        widget.onOpenAttendance!,
+                        'attendance',
+                      ),
+                      child: Text(
+                        session.absences == null
+                            ? 'Registrar frequência'
+                            : 'Editar frequência',
+                      ),
+                    ),
+                  if (widget.onOpenLessons != null)
+                    TextButton(
+                      key: const Key('calendar-entry-lessons'),
+                      onPressed: () => _openSessionAction(
+                        sheet,
+                        entry,
+                        session,
+                        widget.onOpenLessons!,
+                        'lessons',
+                      ),
+                      child: const Text('Avaliação e reposições'),
+                    ),
+                ],
                 if (widget.onOpenActivities != null &&
-                    entry.session.title != null)
+                    (entry.session.date != null || entry.session.title != null))
                   TextButton(
+                    key: const Key('calendar-entry-open-date'),
                     onPressed: () => Navigator.pop(sheet, false),
-                    child: const Text('Ver atividades e plano'),
+                    child: Text(
+                      entry.session.date != null
+                          ? 'Abrir prazo'
+                          : 'Ver atividades e plano',
+                    ),
                   ),
                 if (widget.onOpenCourse != null)
                   TextButton(
@@ -1063,7 +1112,7 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
     _event('calendar_entry_closed', {...fields, 'open_course': open == true});
     if (!mounted) return;
     if (open == false) {
-      await _openActivities(entry.course, activityTitle: entry.session.title);
+      await _openActivities(entry.course, focusDateId: entry.session.date?.id);
       return;
     }
     if (open != true) return;
@@ -1132,9 +1181,27 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
     }
   }
 
+  Future<void> _openSessionAction(
+    BuildContext sheet,
+    _CalendarEntry entry,
+    SessionRecord session,
+    Future<void> Function(CourseRecord, SessionRecord) action,
+    String target,
+  ) async {
+    _event('calendar_entry_action_opened', {
+      'operation_id': newCorrelationId('calendar_entry'),
+      'course_id': entry.course.id,
+      'entry_id': session.id,
+      'target': target,
+    });
+    Navigator.pop(sheet);
+    await action(entry.course, session);
+    if (mounted) await _load();
+  }
+
   Future<void> _openActivities(
     CourseRecord course, {
-    String? activityTitle,
+    String? focusDateId,
   }) async {
     final fields = <String, Object>{
       'operation_id': newCorrelationId('calendar_activities'),
@@ -1144,7 +1211,7 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
     };
     _event('calendar_activities_open_started', fields);
     try {
-      await widget.onOpenActivities!(course, activityTitle: activityTitle);
+      await widget.onOpenActivities!(course, focusDateId: focusDateId);
       _event('calendar_activities_open_succeeded', {
         ...fields,
         'applied_to_view': mounted,

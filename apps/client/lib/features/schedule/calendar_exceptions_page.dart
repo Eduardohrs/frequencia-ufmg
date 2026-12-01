@@ -15,6 +15,10 @@ import '../../observability/audited_operation.dart';
 
 typedef ExceptionIdGenerator = String Function();
 typedef ExceptionCurrentTime = DateTime Function();
+typedef MakeupDatePicker =
+    Future<DateTime?> Function(BuildContext context, DateTime initial);
+typedef MakeupTimePicker =
+    Future<TimeOfDay?> Function(BuildContext context, TimeOfDay initial);
 
 class CalendarExceptionsPage extends StatefulWidget {
   // Runtime defaults keep production callers free from utility objects.
@@ -29,11 +33,18 @@ class CalendarExceptionsPage extends StatefulWidget {
     this.androidOfflineQueueEnabled = false,
     this.initialSessions,
     this.courseName,
+    this.initialSessionId,
+    this.otherCourses = const [],
+    this.tracksAttendance = true,
     ExceptionIdGenerator? idGenerator,
     ExceptionCurrentTime? now,
+    MakeupDatePicker? pickDate,
+    MakeupTimePicker? pickTime,
     super.key,
   }) : idGenerator = idGenerator ?? _newExceptionId,
        now = now ?? DateTime.now,
+       pickDate = pickDate ?? _showMakeupDatePicker,
+       pickTime = pickTime ?? _showMakeupTimePicker,
        assert(!sessionWritesEnabled || sessionGateway != null),
        assert(
          !androidOfflineQueueEnabled ||
@@ -42,6 +53,15 @@ class CalendarExceptionsPage extends StatefulWidget {
 
   final String courseId;
   final String? courseName;
+
+  /// Session to show first when opened from a specific date.
+  final String? initialSessionId;
+
+  /// Other disciplines whose classes a makeup session must not overlap.
+  final List<CourseRecord> otherCourses;
+
+  /// False for disciplines without roll call: no attendance result is shown.
+  final bool tracksAttendance;
   final SessionRepository repository;
   final AppLogger logger;
   final tz.Location location;
@@ -51,6 +71,8 @@ class CalendarExceptionsPage extends StatefulWidget {
   final List<SessionRecord>? initialSessions;
   final ExceptionIdGenerator idGenerator;
   final ExceptionCurrentTime now;
+  final MakeupDatePicker pickDate;
+  final MakeupTimePicker pickTime;
 
   @override
   State<CalendarExceptionsPage> createState() => _CalendarExceptionsPageState();
@@ -85,7 +107,12 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
       final sessions =
           widget.initialSessions ??
           await widget.repository.listSessions(widget.courseId);
-      if (mounted) setState(() => _sessions = _sorted(sessions));
+      if (mounted) {
+        setState(() => _sessions = _sorted(sessions));
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _scrollTo(_initialTarget(), animate: false),
+        );
+      }
     } catch (_) {
       if (mounted) setState(() => _loadFailed = true);
     } finally {
@@ -192,7 +219,12 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
   Future<void> _openMakeupEditor() => showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _MakeupSessionDialog(onSave: _addMakeup),
+    builder: (_) => _MakeupSessionDialog(
+      onSave: _addMakeup,
+      initialDate: tz.TZDateTime.from(widget.now(), widget.location),
+      pickDate: widget.pickDate,
+      pickTime: widget.pickTime,
+    ),
   );
 
   Future<void> _editAssessment(SessionRecord session) async {
@@ -251,7 +283,9 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
     final endsAt = startsAt
         .add(Duration(minutes: input.lessonCount.value * 50))
         .toUtc();
-    final conflict = _overlapConflict(startsAt.toUtc(), endsAt);
+    final conflict =
+        _overlapConflict(startsAt.toUtc(), endsAt) ??
+        await _otherCourseConflict(startsAt.toUtc(), endsAt);
     if (conflict != null) {
       return conflict;
     }
@@ -288,29 +322,59 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
     return _sessions.isEmpty ? null : _sessions.last;
   }
 
-  void _jumpToNextSession() {
-    final next = _nextSession();
-    if (next == null || !_scrollController.hasClients) return;
-    final index = _sessions.indexWhere((s) => s.id == next.id);
-    if (index < 0) return;
-    _scrollController.animateTo(
-      index * _itemExtent,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
+  SessionRecord? _initialTarget() {
+    final id = widget.initialSessionId;
+    return _sessions.where((s) => s.id == id).firstOrNull ?? _nextSession();
+  }
+
+  void _jumpToNextSession() => _scrollTo(_nextSession(), animate: true);
+
+  void _scrollTo(SessionRecord? target, {required bool animate}) {
+    if (target == null || !mounted || !_scrollController.hasClients) return;
+    final index = _sessions.indexWhere((s) => s.id == target.id);
+    final offset = (index * _itemExtent).clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
     );
+    if (animate) {
+      _scrollController.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+    } else {
+      _scrollController.jumpTo(offset);
+    }
   }
 
   String? _overlapConflict(DateTime startsAt, DateTime endsAt) {
-    for (final existing in _sessions) {
-      if (existing.calendarStatus == SessionCalendarStatus.cancelled ||
-          existing.calendarStatus == SessionCalendarStatus.holiday) {
-        continue;
+    final existing = _firstOverlap(_sessions, startsAt, endsAt);
+    if (existing == null) return null;
+    final local = tz.TZDateTime.from(existing.startsAt, widget.location);
+    return 'Conflita com ${_statusLabel(existing.calendarStatus).toLowerCase()} '
+        'de ${_date(local)} às ${_time(local)}.';
+  }
+
+  /// Classes of other disciplines happen at the same physical time, so a
+  /// makeup session cannot overlap them either. Unknown state blocks saving.
+  Future<String?> _otherCourseConflict(
+    DateTime startsAt,
+    DateTime endsAt,
+  ) async {
+    for (final course in widget.otherCourses) {
+      if (course.modality == CourseModality.online) continue;
+      final List<SessionRecord> sessions;
+      try {
+        sessions = await widget.repository.listSessions(course.id);
+      } catch (_) {
+        return 'Não foi possível conferir as aulas das outras disciplinas. '
+            'Tente novamente.';
       }
-      if (startsAt.isBefore(existing.endsAt) &&
-          existing.startsAt.isBefore(endsAt)) {
+      final existing = _firstOverlap(sessions, startsAt, endsAt);
+      if (existing != null) {
         final local = tz.TZDateTime.from(existing.startsAt, widget.location);
-        return 'Conflita com ${_statusLabel(existing.calendarStatus).toLowerCase()} '
-            'de ${_date(local)} às ${_time(local)}.';
+        return 'Conflita com aula de ${course.displayName} '
+            'em ${_date(local)} às ${_time(local)}.';
       }
     }
     return null;
@@ -326,7 +390,21 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Aulas e reposições'),
+      title: widget.courseName == null
+          ? const Text('Aulas e reposições')
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Aulas e reposições'),
+                Text(
+                  widget.courseName!,
+                  key: const Key('calendar-exceptions-course'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
       actions: [
         IconButton(
           key: const Key('jump-to-next-session'),
@@ -405,10 +483,15 @@ class _CalendarExceptionsPageState extends State<CalendarExceptionsPage> {
       child: ListTile(
         title: Text('$date • ${_time(local)}'),
         subtitle: Text(
-          session.assessmentTitle == null
-              ? _statusLabel(session.calendarStatus)
-              : '${_statusLabel(session.calendarStatus)} • '
-                    'Avaliação: ${session.assessmentTitle}',
+          [
+            _statusLabel(session.calendarStatus),
+            if (widget.tracksAttendance)
+              ?_attendanceLabel(session, widget.now()),
+            if (session.assessmentTitle != null)
+              'Avaliação: ${session.assessmentTitle}',
+          ].join(' • '),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
         ),
         trailing: _savingId == session.id
             ? const SizedBox.square(
@@ -570,9 +653,17 @@ final class _MakeupInput {
 }
 
 class _MakeupSessionDialog extends StatefulWidget {
-  const _MakeupSessionDialog({required this.onSave});
+  const _MakeupSessionDialog({
+    required this.onSave,
+    required this.initialDate,
+    required this.pickDate,
+    required this.pickTime,
+  });
 
   final Future<String?> Function(_MakeupInput input) onSave;
+  final DateTime initialDate;
+  final MakeupDatePicker pickDate;
+  final MakeupTimePicker pickTime;
 
   @override
   State<_MakeupSessionDialog> createState() => _MakeupSessionDialogState();
@@ -582,6 +673,8 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
   final _formKey = GlobalKey<FormState>();
   final _dateController = TextEditingController();
   final _startController = TextEditingController();
+  DateTime? _day;
+  TimeOfDay? _start;
   QuantidadeAulas _lessons = QuantidadeAulas.two;
   NumeroChamadas _calls = NumeroChamadas.one;
   bool _saving = false;
@@ -594,41 +687,34 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
     super.dispose();
   }
 
+  // CW22: date and time come only from the pickers; nothing is typed.
   Future<void> _pickDate() async {
-    final initial = _parseDate(_dateController.text) ?? DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-      locale: const Locale('pt', 'BR'),
+    final initial = widget.initialDate;
+    final picked = await widget.pickDate(
+      context,
+      _day ?? DateTime(initial.year, initial.month, initial.day),
     );
-    if (picked != null) {
-      setState(() {
-        final year = picked.year.toString().padLeft(4, '0');
-        final month = picked.month.toString().padLeft(2, '0');
-        final day = picked.day.toString().padLeft(2, '0');
-        _dateController.text = '$year-$month-$day';
-      });
-    }
+    if (picked == null || !mounted) return;
+    setState(() {
+      _day = DateTime(picked.year, picked.month, picked.day);
+      _dateController.text = _date(_day!);
+    });
+    _formKey.currentState!.validate();
   }
 
   Future<void> _pickTime() async {
-    final minutes = _parseTime(_startController.text);
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(
-        hour: minutes != null ? minutes ~/ 60 : 8,
-        minute: minutes != null ? minutes % 60 : 0,
-      ),
+    final picked = await widget.pickTime(
+      context,
+      _start ?? const TimeOfDay(hour: 8, minute: 0),
     );
-    if (picked != null) {
-      final hour = picked.hour.toString().padLeft(2, '0');
-      final minute = picked.minute.toString().padLeft(2, '0');
-      setState(() {
-        _startController.text = '$hour:$minute';
-      });
-    }
+    if (picked == null || !mounted) return;
+    setState(() {
+      _start = picked;
+      _startController.text =
+          '${picked.hour.toString().padLeft(2, '0')}:'
+          '${picked.minute.toString().padLeft(2, '0')}';
+    });
+    _formKey.currentState!.validate();
   }
 
   Future<void> _submit() async {
@@ -639,8 +725,8 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
     });
     final error = await widget.onSave(
       _MakeupInput(
-        date: _parseDate(_dateController.text)!,
-        startMinutes: _parseTime(_startController.text)!,
+        date: _day!,
+        startMinutes: _start!.hour * 60 + _start!.minute,
         lessonCount: _lessons,
         callCount: _calls,
       ),
@@ -671,9 +757,11 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
                 key: const Key('makeup-date'),
                 controller: _dateController,
                 enabled: !_saving,
+                readOnly: true,
+                onTap: _pickDate,
                 decoration: InputDecoration(
                   labelText: 'Data',
-                  hintText: 'AAAA-MM-DD',
+                  hintText: 'Toque para escolher',
                   suffixIcon: IconButton(
                     key: const Key('makeup-date-picker'),
                     tooltip: 'Escolher data no calendário',
@@ -681,18 +769,18 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
                     icon: const Icon(Icons.calendar_month),
                   ),
                 ),
-                validator: (value) => _parseDate(value ?? '') == null
-                    ? 'Use uma data válida no formato AAAA-MM-DD.'
-                    : null,
+                validator: (_) => _day == null ? 'Escolha a data.' : null,
               ),
               const SizedBox(height: 16),
               TextFormField(
                 key: const Key('makeup-start'),
                 controller: _startController,
                 enabled: !_saving,
+                readOnly: true,
+                onTap: _pickTime,
                 decoration: InputDecoration(
                   labelText: 'Horário de início',
-                  hintText: 'HH:MM',
+                  hintText: 'Toque para escolher',
                   suffixIcon: IconButton(
                     key: const Key('makeup-start-picker'),
                     tooltip: 'Escolher horário',
@@ -700,9 +788,8 @@ class _MakeupSessionDialogState extends State<_MakeupSessionDialog> {
                     icon: const Icon(Icons.schedule),
                   ),
                 ),
-                validator: (value) => _parseTime(value ?? '') == null
-                    ? 'Use um horário válido no formato HH:MM.'
-                    : null,
+                validator: (_) =>
+                    _start == null ? 'Escolha o horário de início.' : null,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<QuantidadeAulas>(
@@ -802,25 +889,56 @@ String _statusLabel(SessionCalendarStatus status) => switch (status) {
   SessionCalendarStatus.makeup => 'Reposição',
 };
 
-DateTime? _parseDate(String value) {
-  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(value.trim());
-  if (match == null) return null;
-  final year = int.parse(match.group(1)!);
-  final month = int.parse(match.group(2)!);
-  final day = int.parse(match.group(3)!);
-  final parsed = DateTime(year, month, day);
-  return parsed.year == year && parsed.month == month && parsed.day == day
-      ? parsed
-      : null;
+SessionRecord? _firstOverlap(
+  Iterable<SessionRecord> sessions,
+  DateTime startsAt,
+  DateTime endsAt,
+) {
+  for (final existing in sessions) {
+    if (existing.calendarStatus == SessionCalendarStatus.cancelled ||
+        existing.calendarStatus == SessionCalendarStatus.holiday) {
+      continue;
+    }
+    if (startsAt.isBefore(existing.endsAt) &&
+        existing.startsAt.isBefore(endsAt)) {
+      return existing;
+    }
+  }
+  return null;
 }
 
-int? _parseTime(String value) {
-  final match = RegExp(r'^(\d{2}):(\d{2})$').firstMatch(value.trim());
-  if (match == null) return null;
-  final hour = int.parse(match.group(1)!);
-  final minute = int.parse(match.group(2)!);
-  return hour <= 23 && minute <= 59 ? hour * 60 + minute : null;
+/// Attendance result, kept apart from the class type (CW07). Classes that
+/// do not count for attendance and future classes have no result to show.
+String? _attendanceLabel(SessionRecord session, DateTime now) {
+  if (!session.calendarStatus.requiresAttendance) return null;
+  final status = session.attendanceStatus;
+  if (status == null || status == SituacaoFrequencia.pending) {
+    return session.startsAt.isAfter(now) ? null : 'Frequência não informada';
+  }
+  final absences = session.absences ?? 0;
+  final label = switch (status) {
+    SituacaoFrequencia.present => 'Presente',
+    SituacaoFrequencia.arrivedLate => 'Chegou atrasado',
+    SituacaoFrequencia.leftEarly => 'Saiu mais cedo',
+    _ => 'Ausente',
+  };
+  return '$label (${absences == 1 ? '1 falta' : '$absences faltas'})';
 }
+
+Future<DateTime?> _showMakeupDatePicker(
+  BuildContext context,
+  DateTime initial,
+) => showDatePicker(
+  context: context,
+  initialDate: initial,
+  firstDate: DateTime(initial.year - 1),
+  lastDate: DateTime(initial.year + 2, 12, 31),
+);
+
+Future<TimeOfDay?> _showMakeupTimePicker(
+  BuildContext context,
+  TimeOfDay initial,
+) => showTimePicker(context: context, initialTime: initial);
 
 String _date(DateTime date) =>
     '${date.day.toString().padLeft(2, '0')}/'
