@@ -569,7 +569,7 @@ void main() {
   });
 
   testWidgets(
-    'resolved session opened from the alert keeps a contextual, non-pending highlight (CW16)',
+    'alert highlight disappears once the session is resolved (CW16)',
     (tester) async {
       final repository = _FakeRepository([
         _session(
@@ -590,9 +590,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Aberta pelo alerta'), findsOneWidget);
       expect(find.text('Selecionada pelo alerta'), findsNothing);
       expect(find.text('Falta informar'), findsNothing);
+      final card = tester.widget<Card>(
+        find.byKey(const Key('attendance-session-resolved')),
+      );
+      expect(card.color, isNull);
     },
   );
 }

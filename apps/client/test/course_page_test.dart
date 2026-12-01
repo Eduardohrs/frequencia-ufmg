@@ -3229,7 +3229,7 @@ void main() {
       expect(find.textContaining('Próxima prova:'), findsNWidgets(2));
       expect(find.textContaining('Próxima entrega:'), findsOneWidget);
       expect(find.textContaining('Próximo evento:'), findsOneWidget);
-      expect(find.text('Saldo: 1 faltas'), findsOneWidget);
+      expect(find.text('Saldo: 1 falta'), findsOneWidget);
       expect(
         find.byTooltip(
           'Faltas que ainda podem ser usadas antes de atingir o limite de '

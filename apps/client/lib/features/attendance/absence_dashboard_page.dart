@@ -9,6 +9,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../../data/academic_records.dart';
 import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
+import '../../design/app_feedback.dart';
 import '../../design/attendance_progress_bar.dart';
 import '../../design/course_identity.dart';
 import '../../domain/attendance.dart';
@@ -467,7 +468,7 @@ class _SummaryCard extends StatelessWidget {
           children: [
             const SizedBox(height: 8),
             Text(
-              '${summary.consumedAbsences} de ${summary.absenceLimit} faltas usadas'
+              '${summary.consumedAbsences} de ${countLabel(summary.absenceLimit, 'falta usada', 'faltas usadas')}'
               ' • ${_pendingLabel(summary.pendingSessions)}',
             ),
             const SizedBox(height: 10),
@@ -531,9 +532,9 @@ class _AttendanceBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       label:
-          '${summary.presentLessons} presenças, '
-          '${summary.consumedAbsences} faltas e '
-          '${summary.unresolvedLessons} aulas ainda não definidas; '
+          '${countLabel(summary.presentLessons, 'presença', 'presenças')}, '
+          '${countLabel(summary.consumedAbsences, 'falta', 'faltas')} e '
+          '${countLabel(summary.unresolvedLessons, 'aula ainda não definida', 'aulas ainda não definidas')}; '
           'marco de frequência mínima em 75%',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

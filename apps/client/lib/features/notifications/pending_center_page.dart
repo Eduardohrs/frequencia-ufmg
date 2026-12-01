@@ -7,6 +7,7 @@ import '../../backend/python_backend_transport.dart';
 import '../../data/academic_agenda.dart';
 import '../../data/academic_records.dart';
 import '../../data/calendar_status.dart';
+import '../../design/app_feedback.dart';
 import '../../design/adaptive_app_shell.dart';
 import '../../observability/app_logger.dart';
 import '../ufmg/academic_sync_feedback.dart';
@@ -399,7 +400,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                 subtitle: Text(
                   _sessionsByCourse.isEmpty
                       ? 'Tente novamente.'
-                      : 'Falha em ${_failedSessionCourses.length} disciplina(s). Tente novamente.',
+                      : 'Falha em ${countLabel(_failedSessionCourses.length, 'disciplina', 'disciplinas')}. Tente novamente.',
                 ),
                 trailing: IconButton(
                   tooltip: 'Tentar novamente',

@@ -4,6 +4,10 @@ import 'app_theme.dart';
 
 enum AppMessageTone { info, success, warning, error }
 
+/// "1 falta" / "2 faltas": count with the singular or plural noun (CW20).
+String countLabel(int count, String singular, String plural) =>
+    '$count ${count == 1 ? singular : plural}';
+
 class AppInlineMessage extends StatelessWidget {
   const AppInlineMessage({
     required this.message,

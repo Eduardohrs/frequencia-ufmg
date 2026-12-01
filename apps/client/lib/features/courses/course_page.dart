@@ -2389,7 +2389,9 @@ class _CourseTile extends StatelessWidget {
               'Faltas que ainda podem ser usadas antes de atingir o limite de '
               '25% das aulas (${summary.absenceLimit} de ${summary.eligibleLessons} '
               'aulas desta disciplina).',
-          child: Text('Saldo: ${summary.remainingAbsences} faltas'),
+          child: Text(
+            'Saldo: ${countLabel(summary.remainingAbsences, 'falta', 'faltas')}',
+          ),
         ),
     ];
   }
