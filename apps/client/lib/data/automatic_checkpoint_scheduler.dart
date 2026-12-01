@@ -33,6 +33,12 @@ class AutomaticCheckpointScheduler {
   final DateTime Function() now;
   Future<void> _tail = Future.value();
 
+  /// Pending alarms the native side accepts (FirstCheckpointPolicy).
+  static const activeLimit = 50;
+
+  /// All stored receipts, including finished evidence awaiting ack/review.
+  static const storedLimit = 200;
+
   Future<void> reconcile(
     AcademicOverviewSnapshot snapshot, {
     required String trigger,
@@ -229,7 +235,13 @@ class AutomaticCheckpointScheduler {
                   ),
             )
             .length;
-        if (reports.length + missingForSession > 50) {
+        // Mirrors native capacity: finished items wait for ack/review and
+        // only count against the larger storage bound.
+        final active = reports
+            .where((r) => const ['scheduled', 'running'].contains(r['status']))
+            .length;
+        if (active + missingForSession > activeLimit ||
+            reports.length + missingForSession > storedLimit) {
           deferred++;
           continue;
         }
@@ -257,7 +269,7 @@ class AutomaticCheckpointScheduler {
         }
       }
       if (deferred > 0) {
-        // The 50-item capacity must never silently truncate the semester:
+        // The capacity must never silently truncate the semester:
         // desired items are ordered by expected time, so the farthest ones
         // are deferred first, and the shortfall is surfaced as a diagnostic.
         emitOperationalEvent(logger, 'automatic_checkpoint_capacity_exceeded', {
@@ -266,7 +278,8 @@ class AutomaticCheckpointScheduler {
           'duration_ms': watch.elapsedMilliseconds,
           'desired': desired.length,
           'deferred_capacity': deferred,
-          'capacity_limit': 50,
+          'capacity_limit': activeLimit,
+          'stored_limit': storedLimit,
         });
         recordOperationalFailure(
           logger,

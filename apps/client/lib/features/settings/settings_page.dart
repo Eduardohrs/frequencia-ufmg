@@ -145,6 +145,15 @@ class _AttendanceSetupState extends State<_AttendanceSetup> {
                     ? 'Não foi possível conferir as permissões. Tente atualizar.'
                     : c.instruction,
               ),
+              if (c.next == null && c.coverage != null) ...[
+                const SizedBox(height: 8),
+                Text(c.coverage!),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                AutomaticAttendanceController.forceStopNotice,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               const SizedBox(height: 12),
               if (_hint != null && c.next == _hintNeed) Text(_hint!),
               if (_error != null && c.next != null)
@@ -258,7 +267,21 @@ class AppSettingsPage extends StatelessWidget {
                           : Icons.info_outline,
                     ),
                     title: const Text('Presença nas aulas'),
-                    subtitle: Text(c.title),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(c.title),
+                        if (c.next == null &&
+                            c.status != null &&
+                            !c.permissionError) ...[
+                          if (c.coverage case final coverage?) Text(coverage),
+                          const Text(
+                            AutomaticAttendanceController.forceStopNotice,
+                          ),
+                        ],
+                      ],
+                    ),
                     trailing: c.busy
                         ? const SizedBox.square(
                             dimension: 20,

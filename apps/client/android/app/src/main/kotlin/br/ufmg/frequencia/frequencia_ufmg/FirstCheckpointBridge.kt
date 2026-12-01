@@ -109,7 +109,8 @@ class FirstCheckpointBridge(private val context: Context) {
                     if (existing != null) { result.success(reports(account)); return }
                     val stores = prefs.getStringSet("stores", emptySet())!!.toMutableSet()
                     // Retain evidence; never silently evict an active checkpoint.
-                    require(stores.size < 50) { "checkpoint_limit_reached" }
+                    val full = FirstCheckpointPolicy.capacityFailure(stores.map { load(it) })
+                    require(full == null) { full ?: "checkpoint_limit_reached" }
                     val requestId = java.util.UUID.randomUUID().toString()
                     val key = PREFIX + requestId
                     report.put("operation_id", requestId).put("status", "scheduled")

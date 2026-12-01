@@ -45,6 +45,7 @@ class CourseHubPage extends StatefulWidget {
     this.initialSessionsByCourse,
     this.calendarNavigation,
     this.onOpenCourse,
+    this.onScheduleChanged,
     this.overviewUpdates,
     this.onEdit,
     this.refreshOverview,
@@ -75,6 +76,9 @@ class CourseHubPage extends StatefulWidget {
   final BackendAcademicWorkspaceGateway? workspaceGateway;
   final CalendarNavigationState? calendarNavigation;
   final Future<void> Function(CourseRecord)? onOpenCourse;
+
+  /// Called after a confirmed timetable/period edit so reminders re-plan.
+  final VoidCallback? onScheduleChanged;
   final CourseRecord course;
   final Future<CourseRecord?> Function(CourseRecord)? onEdit;
   final List<CourseRecord> allCourses;
@@ -583,6 +587,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
           datesByCourse: _datesByCourse,
           unavailableDateCourses: _unavailableDateCourses,
           allCourseIds: widget.allCourses.map((item) => item.id),
+          onScheduleChanged: widget.onScheduleChanged,
         ),
       ),
     );

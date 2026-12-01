@@ -4928,6 +4928,80 @@ void main() {
     },
   );
   testWidgets(
+    'revoked requirements and schedule edits re-plan reminders right away',
+    (tester) async {
+      final h = experience.ExperienceHarness();
+      addTearDown(h.dispose);
+      final scheduler = Harness();
+      final course = experience.experienceCourse;
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CoursePage(
+            user: const AuthUser(id: 'owner', email: 'x@ufmg.br'),
+            logger: h.logger,
+            onSignOut: () async {},
+            repository: _FakeCourseRepository(courses: [course]),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository(),
+            overviewReadsEnabled: true,
+            overviewRepository: _FakeOverviewRepository(
+              AcademicOverviewSnapshot(
+                courses: [course],
+                sessionsByCourse: {course.id: []},
+              ),
+            ),
+            automaticCheckpointScheduler: scheduler.scheduler,
+            attendanceExperience: h.controller,
+            now: () => experience.experienceNow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      List<Object?> triggers() => [
+        for (final e in scheduler.logger.events)
+          if (e.$1 == 'automatic_checkpoint_reconcile_started')
+            e.$2!['trigger'],
+      ];
+      expect(triggers(), contains('overview_loaded'));
+      var seen = triggers().length;
+      // Ready -> not ready: the plan runs again and is blocked, not stale.
+      h.permissions.flags['exact_alarms'] = false;
+      scheduler.permissions.flags['exact_alarms'] = false;
+      unawaited(h.controller.refresh());
+      await tester.pumpAndSettle();
+      expect(triggers().skip(seen), ['configuration_changed']);
+      expect(
+        scheduler.logger.events.where(
+          (e) =>
+              e.$1 == 'automatic_checkpoint_reconcile_blocked' &&
+              e.$2!['trigger'] == 'configuration_changed' &&
+              e.$2!['reason'] == 'exact_alarm_permission_required',
+        ),
+        hasLength(1),
+      );
+      expect(h.controller.instruction, contains('alarmes'));
+      // An unreadable status is not a revocation and never re-plans.
+      seen = triggers().length;
+      h.permissions.readError = StateError('permissions unreadable');
+      unawaited(h.controller.refresh());
+      await tester.pumpAndSettle();
+      expect(triggers().length, seen);
+      h.permissions.readError = null;
+      await tester.tap(find.byKey(Key('course-card-${course.id}')));
+      await tester.pumpAndSettle();
+      seen = triggers().length;
+      tester
+          .widget<CourseHubPage>(find.byType(CourseHubPage))
+          .onScheduleChanged!();
+      await tester.pumpAndSettle();
+      expect(triggers().skip(seen), ['schedule_changed']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'preserves the form as a draft when the registration write is refused',
     (tester) async {
       final repository = _FakeCourseRepository()

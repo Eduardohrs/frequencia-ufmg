@@ -2878,7 +2878,9 @@ def _unified_academic_sync_service(
         ),
         telemetry=telemetry,
         study_plan=SigaStudyPlanSync(
-            SigaStudyPlanClient(), StudyPlanRepository(firestore), telemetry=telemetry
+            SigaStudyPlanClient(telemetry=telemetry),
+            StudyPlanRepository(firestore),
+            telemetry=telemetry,
         ),
     )
     on_demand_siga = OnDemandSigaSync(
@@ -3321,8 +3323,7 @@ def _without_makeup_plan_changes(value: Any) -> Any:
                     _without_makeup_plan_changes(change)
                     for change in item
                     if not (
-                        isinstance(change, Mapping)
-                        and change.get("action") in _MAKEUP_PLAN_ACTIONS
+                        isinstance(change, Mapping) and change.get("action") in _MAKEUP_PLAN_ACTIONS
                     )
                 ]
             else:

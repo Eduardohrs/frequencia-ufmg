@@ -4,6 +4,7 @@ The markup mirrors only the element ids, classes, scripts and parameters proven
 live; every value (codes, titles, grades, dates) is invented.
 """
 
+import itertools
 import json
 from collections.abc import Callable
 from email.message import Message
@@ -448,7 +449,7 @@ def test_reads_current_and_simulated_plans_without_sending_any_command() -> None
     # The ViewState returned by the first partial is reused by the next one.
     assert opener.forms[2]["javax.faces.ViewState"] == "j_id3"
     assert client.requests == 10 and client.response_bytes > 0
-    assert set(opener.timeouts) == {12}
+    assert set(opener.timeouts) == {20}
     # Each plan has its own SIGA session, built from the same LTPA only.
     assert len(client.jars) == 2  # type: ignore[attr-defined]
     for jar in client.jars:  # type: ignore[attr-defined]
@@ -573,7 +574,8 @@ def test_rejects_unbounded_limits(timeout: float, budget: float) -> None:
 
 
 def test_budget_stops_before_the_next_request() -> None:
-    ticks = iter([0, 1, 50])
+    # deadline, then the first request (check, start, end); the next check is late.
+    ticks = itertools.chain([0, 1, 1, 1], itertools.repeat(50))
     opener = FakeOpener(lists=[list_page(simulated=())])
     client = client_for(opener, clock=lambda: next(ticks))
     with pytest.raises(StudyPlanUnavailable) as error:
@@ -1213,3 +1215,97 @@ def test_capture_handles_mixed_terms_and_odd_plan_shapes() -> None:
     assert capture.capture("ltpa", mixed, captured_at="x")
     snapshot = json.loads(store.calls[0][1]["planJson"]["stringValue"])
     assert snapshot["enrollment"]["term"] is None
+
+
+def test_every_request_is_logged_with_path_and_timing_but_no_form_values() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    opener = FakeOpener()
+    client = client_for(
+        opener, telemetry=lambda event, fields: events.append((event, dict(fields)))
+    )
+    client.fetch("ltpa-secret")
+    requests = [fields for event, fields in events if event == "siga_http_request_completed"]
+    assert len(requests) == client.requests
+    assert {r["path"] for r in requests} == {LIST_PATH, DETAIL_PATH}
+    assert {r["outcome"] for r in requests} == {"succeeded"}
+    assert all(r["consumer"] == "siga_study_plan" and r["duration_ms"] >= 0 for r in requests)
+    assert "ltpa-secret" not in repr(events) and "ViewState" not in repr(events)
+
+
+def test_a_failed_request_is_logged_with_its_reason() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    def broken(request: Request, fields: dict[str, str]) -> FakeResponse:
+        raise URLError(TimeoutError("timed out"))
+
+    client = client_for(
+        FakeOpener(override=broken),
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+    )
+    with pytest.raises(StudyPlanUnavailable):
+        client.fetch("t")
+    (logged,) = [f for e, f in events if e == "siga_http_request_completed"]
+    assert logged["outcome"] == "failed" and logged["reason"] == "timeout"
+    assert logged["method"] == "GET" and logged["response_bytes"] == 0
+
+
+class _FlakyClient:
+    """Times out on the first read(s), then returns one plan."""
+
+    def __init__(self, failures: list[str], clock_steps: list[float] | None = None) -> None:
+        self.failures = list(failures)
+        self.calls = 0
+        self.requests = 0
+        self.response_bytes = 0
+
+    def fetch(self, token: str) -> list[dict[str, object]]:
+        self.calls += 1
+        self.requests = 3
+        self.response_bytes = 10
+        if self.failures:
+            raise StudyPlanUnavailable(self.failures.pop(0))
+        return [{"kind": "vigente", "createdAt": None, "semesters": [], "warnings": []}]
+
+
+class _MemoryRepository:
+    def __init__(self) -> None:
+        self.saved: list[dict[str, object]] = []
+
+    def save(self, value: dict[str, object], *, captured_at: str) -> None:
+        self.saved.append(value)
+
+
+def test_a_timed_out_read_is_retried_once_and_counted() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    client = _FlakyClient(["timeout"])
+    repository = _MemoryRepository()
+    sync = SigaStudyPlanSync(
+        client,  # type: ignore[arg-type]
+        repository,  # type: ignore[arg-type]
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+    )
+    assert sync.capture("t", [], captured_at="2026-12-01T00:00:00Z") is True
+    assert client.calls == 2 and len(repository.saved) == 1
+    (done,) = [f for e, f in events if e == "siga_study_plan_completed"]
+    assert done["outcome"] == "succeeded" and done["attempts"] == 2
+    assert done["request_count"] == 6 and done["response_bytes"] == 20
+
+
+@pytest.mark.parametrize(
+    ("failures", "elapsed", "calls"),
+    [
+        (["timeout", "timeout"], 0.0, 2),  # a second timeout is final
+        (["reauthentication_required"], 0.0, 1),  # a rejected session is never retried
+        (["timeout"], 31.0, 1),  # no time left for another attempt
+    ],
+)
+def test_retry_is_bounded(failures: list[str], elapsed: float, calls: int) -> None:
+    ticks = itertools.chain([0.0], itertools.repeat(elapsed))
+    client = _FlakyClient(failures)
+    sync = SigaStudyPlanSync(
+        client,  # type: ignore[arg-type]
+        _MemoryRepository(),  # type: ignore[arg-type]
+        clock=lambda: next(ticks),
+    )
+    assert sync.capture("t", [], captured_at="2026-12-01T00:00:00Z") is False
+    assert client.calls == calls

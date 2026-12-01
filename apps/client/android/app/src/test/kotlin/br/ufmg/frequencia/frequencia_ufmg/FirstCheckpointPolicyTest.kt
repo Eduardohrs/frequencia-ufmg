@@ -20,6 +20,16 @@ class FirstCheckpointPolicyTest {
         assertTrue(FirstCheckpointPolicy.canClearAutomatic(r, listOf(r), ended, setOf("op")))
         assertFalse(FirstCheckpointPolicy.canClearAutomatic(JSONObject(r.toString()).put("schedule_origin", "manual"), listOf(r), ended, setOf("op")))
     }
+    @Test fun capacityCountsOnlyActiveItemsWithinAStorageBound() {
+        fun items(status: String, count: Int) = List(count) { report().put("status", status) }
+        val finished = listOf("succeeded", "failed", "cancelled", "superseded").flatMap { items(it, 30) }
+        assertNull(FirstCheckpointPolicy.capacityFailure(finished + items("scheduled", 49)))
+        assertEquals("checkpoint_limit_reached",
+            FirstCheckpointPolicy.capacityFailure(items("scheduled", 40) + items("running", 10)))
+        assertEquals("checkpoint_storage_full",
+            FirstCheckpointPolicy.capacityFailure(items("succeeded", 199) + items("scheduled", 1)))
+        assertNull(FirstCheckpointPolicy.capacityFailure(items("failed", 199)))
+    }
     @Test fun onlyUnstartedAutomaticWorkCanBeRemoved() {
         val automatic = report().put("schedule_origin", "automatic").put("status", "scheduled")
         assertTrue(FirstCheckpointPolicy.canUnscheduleAutomatic(automatic))

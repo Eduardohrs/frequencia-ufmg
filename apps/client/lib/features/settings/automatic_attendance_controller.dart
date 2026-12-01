@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../../data/attendance_permissions.dart';
 import '../../data/academic_records.dart';
 import '../../domain/attendance.dart';
@@ -95,6 +96,37 @@ class AutomaticAttendanceController extends ChangeNotifier {
           null =>
             'As aulas com chamada são acompanhadas no Android. Confira o resultado na frequência da disciplina.',
         };
+  static const forceStopNotice =
+      'Se você forçar a parada do app nas configurações do Android, os lembretes param até você abrir o app de novo.';
+
+  /// Last pending automatic checkpoint: the horizon and capacity both end here.
+  DateTime? get coveredUntil {
+    final pending = reports
+        .where(
+          (r) =>
+              r['schedule_origin'] == 'automatic' &&
+              const ['scheduled', 'running'].contains(r['status']),
+        )
+        .map((r) => r['checkpoint_expected_at_ms'])
+        .whereType<num>();
+    if (pending.isEmpty) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+      pending.reduce((a, b) => a > b ? a : b).toInt(),
+      isUtc: true,
+    );
+  }
+
+  String? get coverage {
+    final until = coveredUntil;
+    if (until == null) return null;
+    final local = tz.TZDateTime.from(
+      until,
+      tz.getLocation('America/Sao_Paulo'),
+    );
+    String two(int value) => value.toString().padLeft(2, '0');
+    return 'Lembretes agendados até ${two(local.day)}/${two(local.month)}; abra o app para agendar os próximos.';
+  }
+
   void _notify() {
     if (!_disposed) notifyListeners();
   }
