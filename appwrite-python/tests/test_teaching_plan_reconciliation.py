@@ -76,7 +76,7 @@ def test_preview_creates_only_a_truly_missing_occurrence() -> None:
     assert result.creates[0]["attendance_status"] is None
 
 
-def test_preview_excludes_occurrence_outside_the_weekly_schedule() -> None:
+def test_preview_imports_occurrence_outside_weekly_schedule_as_makeup() -> None:
     friday = {
         "id": "friday-1900",
         "weekday": 5,
@@ -94,17 +94,15 @@ def test_preview_excludes_occurrence_outside_the_weekly_schedule() -> None:
         now=NOW,
     )
 
-    assert result.creates == ()
+    assert len(result.creates) == 2
+    assert all(item["calendar_status"] == "makeup" for item in result.creates)
+    assert all(item["attendance_status"] is None for item in result.creates)
     assert result.counts["outside_schedule"] == 2
-    assert [item["occurrence_key"] for item in result.excluded] == [
-        "2026-11-22T19:00-20:40",
-        "2026-11-23T19:00-20:40",
-    ]
-    assert result.excluded[0]["subject"] == "Polimorfismo"
-    assert result.excluded[0]["reason"] == "outside_weekly_schedule"
+    assert {item["action"] for item in result.changes} == {"create_makeup"}
+    assert result.excluded == ()
 
 
-def test_preview_removes_only_untouched_import_outside_weekly_schedule() -> None:
+def test_preview_classifies_existing_outside_schedule_import_as_makeup() -> None:
     friday = {
         "id": "friday-1900",
         "weekday": 5,
@@ -124,15 +122,58 @@ def test_preview_removes_only_untouched_import_outside_weekly_schedule() -> None
         [_row("2026-11-23")], [imported], meetings=[friday], now=NOW
     )
 
-    assert result.delete_ids == ("2026-11-23--diario-1900-2040",)
-    assert result.changes[0]["action"] == "remove_session"
+    assert result.delete_ids == ()
+    assert result.updates[0]["id"] == "2026-11-23--diario-1900-2040"
+    assert result.updates[0]["calendar_status"] == "makeup"
+    assert result.changes[0]["action"] == "classify_as_makeup"
     assert result.counts["outside_schedule"] == 1
     protected = {**imported, "attendance_status": "presente", "absences": 0}
     preserved = reconcile_teaching_plan_schedule(
         [_row("2026-11-23")], [protected], meetings=[friday], now=NOW
     )
     assert preserved.delete_ids == ()
-    assert preserved.excluded[0]["reason"] == "outside_weekly_schedule"
+    assert preserved.updates[0]["calendar_status"] == "makeup"
+    assert preserved.updates[0]["attendance_status"] == "presente"
+    assert preserved.updates[0]["absences"] == 0
+
+
+def test_outside_schedule_occurrence_never_overwrites_an_overlapping_session() -> None:
+    friday = {
+        "id": "friday-1900",
+        "weekday": 5,
+        "start_minutes": 1140,
+        "end_minutes": 1240,
+        "lesson_count": 2,
+        "call_count": 1,
+        "created_at": "2026-08-01T12:00:00Z",
+        "updated_at": "2026-08-01T12:00:00Z",
+    }
+    overlapping = _session(
+        "manual-1930", "2026-11-23T22:30:00Z", "2026-11-24T00:10:00Z", attendance="presente"
+    )
+    already_makeup = {
+        **_session("2026-11-24--diario-1900-2040", "2026-11-24T22:00:00Z", "2026-11-24T23:40:00Z"),
+        "calendar_status": "makeup",
+    }
+
+    result = reconcile_teaching_plan_schedule(
+        [_row("2026-11-23"), _row("2026-11-24")],
+        [overlapping, already_makeup],
+        meetings=[friday],
+        now=NOW,
+    )
+
+    assert result.creates == ()
+    assert result.updates == ()
+    assert result.conflicts == (
+        {
+            "occurrence_key": "2026-11-23T19:00-20:40",
+            "reason": "overlapping_session",
+            "existing_session_ids": ["manual-1930"],
+        },
+    )
+    assert result.counts["matched"] == 1
+    assert result.counts["outside_schedule"] == 2
 
 
 def test_preview_describes_each_proposed_calendar_change() -> None:

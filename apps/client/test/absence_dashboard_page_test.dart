@@ -186,6 +186,34 @@ void main() {
     expect(mixed.remainingMeetingsLabel, '1 aula de 50 min restante');
   });
 
+  test('ignores makeup sessions when computing the absence budget', () {
+    final summary = CourseAbsenceSummary.from(
+      poo,
+      [
+        for (var index = 0; index < 4; index++)
+          _session('two-$index', now.add(Duration(days: index))),
+        _session('four', now, lessonCount: QuantidadeAulas.four),
+        _session(
+          'makeup',
+          now,
+          absences: 4,
+          lessonCount: QuantidadeAulas.four,
+          calendarStatus: SessionCalendarStatus.makeup,
+        ),
+      ],
+      now: now,
+      location: location,
+    );
+
+    expect(
+      summary.sessions.map((session) => session.id),
+      isNot(contains('makeup')),
+    );
+    expect(summary.eligibleLessons, 12);
+    expect(summary.consumedAbsences, 0);
+    expect(summary.remainingMeetingsLabel, '3 aulas de 50 min restantes');
+  });
+
   test('detects when the minimum attendance is already guaranteed', () {
     final summary = CourseAbsenceSummary.from(
       poo,
@@ -253,9 +281,11 @@ void main() {
     expect(find.byKey(const Key('global-absence-snapshot')), findsOneWidget);
     expect(find.text('disciplinas acompanhadas'), findsOneWidget);
     expect(find.byKey(const Key('absence-course-mark-poo')), findsOneWidget);
-    expect(find.text('0 encontros restantes'), findsOneWidget);
+    // Makeup sessions do not count toward attendance, so DCC203 has ten
+    // uniform two-lesson meetings (limit 2) and calculus has one lesson.
+    expect(find.text('0 encontros restantes'), findsNWidgets(2));
     expect(
-      find.text('3 de 3 faltas usadas • 2 sessões anteriores pendentes'),
+      find.text('2 de 2 faltas usadas • 2 sessões anteriores pendentes'),
       findsOneWidget,
     );
     expect(
@@ -279,10 +309,10 @@ void main() {
     );
     expect(find.text('27/09/2026 • Sem registro'), findsOneWidget);
     expect(find.text('Uma ausência consumiria 2 faltas'), findsNWidgets(3));
-    expect(find.text('30/09/2026 • Chegou atrasado'), findsOneWidget);
+    expect(find.text('30/09/2026 • Chegou atrasado'), findsNothing);
     expect(
       find.text('1 falta registrada • máximo de 4 faltas nesta sessão'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(find.text('01/10/2026'), findsNothing);
     expect(find.text('26/09/2026 • Presença garantida'), findsOneWidget);

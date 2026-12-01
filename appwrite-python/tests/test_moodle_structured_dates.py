@@ -31,6 +31,8 @@ from moodle_structured_dates import (
     _is_metaturma,
     _is_moodle_module,
     _mobile_tokens,
+    _module_attachments_present,
+    _module_description_present,
     _parse_activity_module_bulk,
     _parse_activity_updates,
     _parse_assignment_submissions_bulk,
@@ -3302,7 +3304,7 @@ def test_activity_module_bulk_rejects_additional_shapes(payload: object, reason:
     assert caught.value.reason == reason
 
 
-def test_activity_module_bulk_skips_non_file_contents_without_marking_files_complete() -> None:
+def test_activity_module_bulk_treats_non_file_contents_as_an_empty_file_list() -> None:
     payload = {
         "courses": [
             {
@@ -3318,7 +3320,31 @@ def test_activity_module_bulk_skips_non_file_contents_without_marking_files_comp
     }
     result = _parse_activity_module_bulk(json.dumps(payload).encode(), root="/20262", kind="assign")
     assert result["703"]["attachments"] == []
-    assert result["703"]["_bulk_attachments_present"] is False
+    assert result["703"]["_bulk_attachments_present"] is True
+
+
+def test_module_field_presence_only_rejects_present_malformed_values() -> None:
+    assert _module_description_present({}, kind="assign")
+    assert _module_description_present({"intro": None, "activity": "<p>x</p>"}, kind="assign")
+    assert not _module_description_present({"intro": 7}, kind="quiz")
+    assert _module_attachments_present({"introattachments": []}, kind="assign")
+    assert not _module_attachments_present({"introfiles": {}}, kind="assign")
+    assert not _module_attachments_present({"contents": [{}] * 101}, kind="quiz")
+
+
+def test_activity_module_bulk_accepts_omitted_optional_empty_fields() -> None:
+    payload = {
+        "courses": [
+            {"assignments": [{"cmid": 704, "name": "Sem descrição nem arquivos"}]}
+        ]
+    }
+
+    result = _parse_activity_module_bulk(json.dumps(payload).encode(), root="/20262", kind="assign")
+
+    assert result["704"]["description"] == ""
+    assert result["704"]["attachments"] == []
+    assert result["704"]["_bulk_description_present"] is True
+    assert result["704"]["_bulk_attachments_present"] is True
 
 
 @pytest.mark.parametrize(

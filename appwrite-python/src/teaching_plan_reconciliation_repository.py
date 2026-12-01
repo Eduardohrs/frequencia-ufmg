@@ -56,10 +56,19 @@ class TeachingPlanReconciliationRepository:
             ]
         )
         online = course.get("modality") == "online"
+        # Plan rows such as "no activity in the classroom", asynchronous
+        # online content, and scheduled assessments are not attendance
+        # sessions. Assessments are still imported as academic dates by the
+        # teaching-plan importer, including for online courses.
+        attendance_schedule = [
+            item
+            for item in cast(list[dict[str, object]], plan.get("schedule", []))
+            if item.get("event_type") not in {"no_class", "online_content", "assessment"}
+        ]
         preview = reconcile_teaching_plan_schedule(
-            [] if online else plan.get("schedule"),
+            [] if online else attendance_schedule,
             [] if online else sessions,
-            assessments=[] if online else plan.get("assessments"),
+            assessments=plan.get("assessments"),
             meetings=[] if online else meetings,
             workload=None if course["workload"] == 1 or online else int(course["workload"]),
             now=self._now(),

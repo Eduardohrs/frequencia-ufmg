@@ -1,6 +1,5 @@
 import copy
 import json
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -238,7 +237,13 @@ def test_capture_persists_immediately_without_a_pending_batch(activities):
     store = Store()
     repo = ActivitySnapshotRepository(store)
 
-    service._capture_snapshot("owner", {"id": "poo", "code": "ELE631", "term": "2026-2"}, 1, repo)
+    service._capture_snapshot(
+        "owner",
+        {"id": "poo", "code": "ELE631", "term": "2026-2"},
+        1,
+        repo,
+        mobile_tokens=service._tokens.load("owner", now=1),
+    )
 
     assert repo.load("poo")["course_id"] == "poo"
 
@@ -266,14 +271,17 @@ def test_sync_captures_all_content_and_keeps_failed_course_while_other_courses_u
     def fetch(*args, **kwargs):
         raise MoodleUnavailable("upstream unavailable")
 
-    client.fetch_activity = fetch
+    client.fetch_course_activity_bulk = lambda **kwargs: {"20": fetch()}
     result = service.sync_snapshots("owner", now=1793188800, snapshots=repo)
     assert result["failed"] == 2 and repo.load("poo") == snapshot()
-    client.fetch_activity = lambda *a, **k: {
+    client.fetch_course_activity_bulk = lambda **kwargs: {"20": {
         "description": "New text",
+        "dates_text": "",
+        "has_due_date": False,
         "attachments": [],
         "submission_state": "submitted",
-    }
+        "submission_text": "",
+    }}
     result = service.sync_snapshots("owner", now=1793188800, snapshots=repo)
     assert result["updated"] == 2 and result["failed"] == 0
     saved = repo.load("poo")
@@ -404,7 +412,7 @@ def test_saved_api_works_with_expired_session_and_reports_missing_or_corrupt_sna
     assert get()["status"] == 500
 
 
-def test_snapshot_failure_retains_parser_reason_and_keeps_previous_copy(activities):
+def test_snapshot_failure_retains_structured_endpoint_error_and_previous_copy(activities):
     from moodle_structured_dates import InvalidMoodleResponse
 
     service, _, _, client, _, _, logs, _ = activities
@@ -415,20 +423,15 @@ def test_snapshot_failure_retains_parser_reason_and_keeps_previous_copy(activiti
     def fail(*args, **kwargs):
         raise InvalidMoodleResponse("activity_page_shape")
 
-    client.fetch_activity = fail
+    client.fetch_course_activity_bulk = lambda **kwargs: fail()
     result = service.sync_snapshots("owner", now=1793188800, snapshots=repo)
-    assert result["failed_courses"][0]["reason"] == "activity_page_shape"
+    assert result["failed_courses"][0]["reason"] == "bulk_unavailable"
     assert repo.load("poo") == snapshot()
     failures = [fields for event, fields in logs if event == "academic_sync_stage_failed"]
     assert failures[0]["reason"] == "activity_page_shape"
-    assert failures[0]["kind"] == "assign"
-    assert failures[0]["source_id"] == "20"
-    assert failures[0]["title"]
 
 
 def test_snapshot_order_is_deterministic_and_partial_failure_keeps_the_stored_copy(activities):
-    from moodle_structured_dates import InvalidMoodleResponse
-
     service, _, _, client, _, _, logs, _ = activities
     service._courses.list_courses = lambda: [{"id": "poo", "code": "ELE631", "term": "2026-2"}]
     entries = [
@@ -443,37 +446,50 @@ def test_snapshot_order_is_deterministic_and_partial_failure_keeps_the_stored_co
     ]
     client.list_activities = lambda *args, **kwargs: entries
 
-    def fetch(token, *, term, source_id, kind):
-        # Earlier indexes finish later, so completions arrive out of order.
-        time.sleep(0.03 * (len(entries) - source_id))
-        if source_id == 2:
-            raise InvalidMoodleResponse("activity_page_shape", details={"upstream_status": 503})
-        return {"description": f"d{source_id}", "attachments": [], "submission_state": "open"}
+    def fetch_bulk(**kwargs):
+        # Structured bulk response is incomplete for source 2. No HTML retry is
+        # allowed; keep the previous course snapshot intact until it is complete.
+        return {
+            str(source_id): {
+                "description": f"d{source_id}",
+                "dates_text": "",
+                "has_due_date": False,
+                "attachments": [],
+                "submission_state": "open",
+                "submission_text": "",
+            }
+            for source_id in range(1, 7)
+            if source_id != 2
+        }
 
-    client.fetch_activity = fetch
+    client.fetch_course_activity_bulk = fetch_bulk
     store = Store()
     repo = ActivitySnapshotRepository(store)
     repo.save("poo", snapshot())
     before = copy.deepcopy(store.documents)
     result = service.sync_snapshots("owner", now=1793188800, snapshots=repo)
     assert result["failed"] == 1 and result["updated"] == 0
-    assert result["failed_courses"][0]["reason"] == "activity_page_shape"
+    assert result["failed_courses"][0]["reason"] == "activity_missing_from_bulk_response"
     # The stored snapshot is byte-identical to the previous valid copy.
     assert store.documents == before
     assert repo.load("poo") == snapshot()
     failures = [f for e, f in logs if e == "activity_snapshot_activity_failed"]
     assert len(failures) == 1
     assert failures[0]["source_id"] == "2"
-    assert failures[0]["upstream_class"] == "http_503"
-    assert failures[0]["upstream_status"] == 503
-    assert failures[0]["reason"] == "activity_page_shape"
+    assert failures[0]["reason"] == "activity_missing_from_bulk_response"
     summary = next(f for e, f in logs if e == "activity_snapshots_synced")
     assert summary["failed_activities"] == 1 and summary["failed"] == 1
 
-    client.fetch_activity = lambda token, *, term, source_id, kind: {
-        "description": f"d{source_id}",
-        "attachments": [],
-        "submission_state": "open",
+    client.fetch_course_activity_bulk = lambda **kwargs: {
+        str(source_id): {
+            "description": f"d{source_id}",
+            "dates_text": "",
+            "has_due_date": False,
+            "attachments": [],
+            "submission_state": "open",
+            "submission_text": "",
+        }
+        for source_id in range(1, 7)
     }
     result = service.sync_snapshots("owner", now=1793188801, snapshots=repo)
     assert result["updated"] == 1 and result["failed"] == 0
