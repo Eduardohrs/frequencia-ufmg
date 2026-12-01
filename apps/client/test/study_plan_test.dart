@@ -112,6 +112,52 @@ void main() {
     expect(snapshot.resultFor(code: 'DCC001', term: '2026-2'), isNull);
   });
 
+  test('matches SIGA codes that carry a curriculum prefix', () {
+    // Real SIGA plans list "DIG-UNI001" / "PGG-ENG219"; disciplines use "UNI001".
+    final snapshot = StudyPlanSnapshot.fromDocument(
+      studyPlanDocument(
+        plans: [
+          studyPlanJson(
+            semesters: [
+              {
+                'term': '2026-2',
+                'workload': {'min': 60, 'max': null},
+                'globalGrade': null,
+                'activities': [
+                  studyPlanActivityJson(code: 'DIG-UNI001', status: 'APROVADA'),
+                  studyPlanActivityJson(
+                    code: 'PGG-ENG219',
+                    grade: null,
+                    status: 'APROVADA',
+                  ),
+                ],
+              },
+            ],
+          ),
+        ],
+      ),
+    );
+    expect(snapshot.resultFor(code: 'UNI001', term: '2026-2')!.grade, '85,0');
+    expect(snapshot.resultFor(code: 'dig-uni001', term: '2026-2'), isNotNull);
+    expect(
+      snapshot.resultFor(code: 'ENG219', term: '2026-2')!.statusLabel,
+      'Aprovada',
+    );
+    // A different code is never matched just because the prefix is dropped.
+    expect(snapshot.resultFor(code: 'UNI002', term: '2026-2'), isNull);
+  });
+
+  test('spells out SIGA attendance however SIGA writes it', () {
+    String? label(String? value) => SigaCourseResult(
+      attendance: value,
+      capturedAt: DateTime.utc(2026),
+    ).attendanceLabel;
+    expect(label('SUFICIENTE'), 'Frequência suficiente');
+    expect(label('Insuficiente'), 'Frequência insuficiente');
+    expect(label('I'), 'Frequência insuficiente');
+    expect(label('PARCIAL'), 'Frequência parcial');
+  });
+
   test('a grade without a final status keeps the grade only', () {
     final snapshot = StudyPlanSnapshot.fromDocument(
       studyPlanDocument(
@@ -139,7 +185,7 @@ void main() {
     expect(result.grade, '70,0');
     expect(result.status, isNull);
     expect(result.statusLabel, isNull);
-    expect(result.attendanceLabel, 'Frequência Parcial');
+    expect(result.attendanceLabel, 'Frequência parcial');
     expect(
       SigaCourseResult(capturedAt: DateTime.utc(2026)).attendanceLabel,
       isNull,
