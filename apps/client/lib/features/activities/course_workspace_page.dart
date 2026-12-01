@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../backend/python_backend_transport.dart';
 import '../../data/academic_records.dart';
 import '../../data/course_activity_snapshot_cache.dart';
+import '../../data/failure_reason.dart';
 import '../../data/material_file_cache.dart';
 import '../../data/material_file_cache_factory.dart';
 import '../../observability/app_logger.dart';
@@ -291,6 +292,22 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
         _failed.remove(section);
       });
     } catch (error, stack) {
+      if (failureReasonOf(error) == FailureReason.absent) {
+        // Expected absence (course not synced or linked yet): an empty
+        // section, not a failure to retry or a reason to reconnect.
+        emitOperationalEvent(widget.logger, 'course_workspace_read_absent', {
+          ...fields,
+          'reason': materialFailureCode(error),
+          'duration_ms': watch.elapsedMilliseconds,
+        });
+        if (mounted) {
+          setState(() {
+            _loaded.add(section);
+            _failed.remove(section);
+          });
+        }
+        return;
+      }
       recordOperationalFailure(
         widget.logger,
         error,
@@ -328,11 +345,28 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
     }
   }
 
-  bool _isAuthFailure(_Section section) {
-    final error = _lastError[section];
-    return error is PythonBackendException &&
-        (error.code == PythonBackendError.ufmgReauthenticationRequired ||
-            error.code == PythonBackendError.moodleAuthorizationRequired);
+  FailureReason _failureReason(_Section section) =>
+      failureReasonOf(_lastError[section] ?? StateError('unknown'));
+
+  bool _isAuthFailure(_Section section) =>
+      _failureReason(section) == FailureReason.authentication;
+
+  String _failureMessage(_Section section) {
+    final saved = _loaded.contains(section);
+    return switch (_failureReason(section)) {
+      FailureReason.network =>
+        saved
+            ? 'Sem conexão. Exibindo a última cópia salva.'
+            : 'Sem conexão e ainda não há dados salvos desta seção.',
+      FailureReason.authentication =>
+        saved
+            ? 'Reconecte a conta UFMG para atualizar. Exibindo a última cópia salva.'
+            : 'Reconecte a conta UFMG para carregar esta seção.',
+      _ =>
+        saved
+            ? 'Não foi possível atualizar. Exibindo a última cópia salva.'
+            : 'Não foi possível carregar. Ainda não há dados salvos desta seção.',
+    };
   }
 
   Future<void> _planCache({required bool write}) async {
@@ -843,11 +877,7 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: Column(
                     children: [
-                      Text(
-                        _loaded.contains(_section)
-                            ? 'Não foi possível atualizar. Exibindo a última cópia salva.'
-                            : 'Não foi possível carregar. Ainda não há dados salvos desta seção.',
-                      ),
+                      Text(_failureMessage(_section)),
                       Wrap(
                         children: [
                           TextButton(

@@ -970,6 +970,66 @@ void main() {
     },
   );
 
+  testWidgets(
+    'CW28: hub workspace reads deadlines from the latest agenda snapshot',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'poo',
+        code: 'DCC203',
+        name: 'POO',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final updates = ValueNotifier<AcademicOverviewSnapshot?>(null);
+      addTearDown(updates.dispose);
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          key: UniqueKey(),
+          home: CourseHubPage(
+            course: course,
+            allCourses: [course],
+            courseRepository: _FakeCourseRepository(courses: [course]),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository({'poo': []}),
+            logger: _RecordingAppLogger(),
+            now: () => now,
+            workspaceGateway: _WorkspaceGateway(),
+            overviewUpdates: updates,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The agenda snapshot arrives after the hub opened (local-first load).
+      updates.value = AcademicOverviewSnapshot(
+        courses: [course],
+        sessionsByCourse: const {'poo': []},
+        datesByCourse: {
+          'poo': [
+            PythonMoodleDate(
+              id: 'moodle-2',
+              courseId: 'poo',
+              courseCode: 'DCC203',
+              title: 'Lista salva na agenda',
+              dueAt: DateTime.utc(2026, 10, 6, 12),
+              kind: 'assignment',
+            ),
+          ],
+        },
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('course-hub-workspace')));
+      await tester.tap(find.byKey(const Key('course-hub-workspace')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Prazos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lista salva na agenda'), findsOneWidget);
+      expect(find.text('Cópia local dos prazos (agenda).'), findsOneWidget);
+    },
+  );
+
   test('overviewDatesCache reads the local-first agenda snapshot', () async {
     final snapshot = AcademicOverviewSnapshot(
       courses: const [],
