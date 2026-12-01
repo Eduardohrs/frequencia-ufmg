@@ -5,6 +5,7 @@ import '../../design/course_visuals.dart';
 import '../activities/course_workspace_page.dart';
 import 'dart:convert';
 import '../../data/automatic_checkpoint_scheduler.dart';
+import '../../data/ufmg_credential_vault.dart';
 import '../ufmg/academic_sync_host.dart';
 import '../../data/first_checkpoint.dart';
 import '../../data/campus_location.dart';
@@ -395,6 +396,10 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
       _academicSync = AcademicSyncController(
         gateway: gateway,
         logger: widget.logger,
+        silentReconnect: silentUfmgReconnector(
+          widget.ufmgSessionGateway!,
+          widget.logger,
+        ),
       )..addListener(_onAcademicSyncChanged);
       _academicSyncRestore = _academicSync!.restore();
       unawaited(_academicSyncRestore);
