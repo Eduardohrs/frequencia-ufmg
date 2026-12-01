@@ -45,6 +45,7 @@ class CourseSchedulePage extends StatefulWidget {
     Iterable<CourseRecord>? allCourses,
     Iterable<String>? allCourseIds,
     this.generator,
+    this.onScheduleChanged,
     MeetingIdGenerator? idGenerator,
     CurrentTime? now,
     super.key,
@@ -73,6 +74,9 @@ class CourseSchedulePage extends StatefulWidget {
   final List<CourseRecord> allCourses;
   final List<String> allCourseIds;
   final SessionGenerator? generator;
+
+  /// Confirmed timetable change: automatic reminders must re-plan now.
+  final VoidCallback? onScheduleChanged;
   final MeetingIdGenerator idGenerator;
   final CurrentTime now;
 
@@ -452,6 +456,7 @@ class _CourseSchedulePageState extends State<CourseSchedulePage> {
         parameters: _changeParameters(schedule.changes),
       ),
     );
+    widget.onScheduleChanged?.call();
   }
 
   Future<void> _applyPlan(SessionReconciliation? plan) async {
@@ -468,6 +473,7 @@ class _CourseSchedulePageState extends State<CourseSchedulePage> {
         }
       },
     );
+    widget.onScheduleChanged?.call();
   }
 
   Future<void> _applyPlanInBackground(SessionReconciliation plan) async {
