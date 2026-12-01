@@ -246,8 +246,12 @@ final class SigaCourseResult {
 /// Statuses that describe a course still running or not taken yet.
 const _openStatuses = {'EM CURSO', 'A CURSAR', 'NÃO CURSADA'};
 
-String _normalizedCode(String code) =>
-    code.replaceAll(RegExp(r'\s'), '').toUpperCase();
+/// SIGA plan activities carry a curriculum prefix ("DIG-ELE065", "PGG-ENG219")
+/// while disciplines use the bare code ("ELE065"); compare without it.
+String _normalizedCode(String code) => code
+    .replaceAll(RegExp(r'\s'), '')
+    .toUpperCase()
+    .replaceFirst(RegExp(r'^[A-Z]{2,4}-(?=[A-Z]{2,4}\d)'), '');
 
 extension SigaCourseResults on StudyPlanSnapshot {
   /// The activity with [code] in the term [term] of the current ("vigente")
