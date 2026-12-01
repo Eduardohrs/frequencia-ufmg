@@ -30,6 +30,7 @@ import 'package:frequencia_ufmg/backend/academic_sync_progress.dart';
 import 'fixtures/academic_sync_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'package:frequencia_ufmg/data/course_grade_snapshot.dart';
+import 'package:frequencia_ufmg/data/course_notice_snapshot.dart';
 import 'package:frequencia_ufmg/features/activities/course_workspace_page.dart';
 import 'package:frequencia_ufmg/data/attendance_permissions.dart';
 import 'fixtures/attendance_permission_fixture.dart';
@@ -5177,6 +5178,179 @@ void main() {
     });
   });
 
+  group('Moodle notices in the course hub', () {
+    Future<void> pumpHub(
+      WidgetTester tester,
+      CourseNoticeRepository? notices, {
+      Future<bool> Function(Uri uri)? openExternalUri,
+    }) async {
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: _hubPage(
+            _hubCourse(now),
+            now,
+            notices: notices,
+            openExternalUri: openExternalUri,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('shows pinned and labeled notices that open in Moodle', (
+      tester,
+    ) async {
+      final opened = <Uri>[];
+      final notices = _Notices(
+        _noticeSnapshot([
+          _notice(5, pinned: true, hasAttachment: true),
+          _notice(3, origin: 'metaturma', subject: null, author: null),
+        ]),
+      );
+      await pumpHub(
+        tester,
+        notices,
+        openExternalUri: (uri) async {
+          opened.add(uri);
+          return true;
+        },
+      );
+
+      expect(notices.requested, ['course-1']);
+      expect(find.text('Avisos'), findsOneWidget);
+      expect(find.text('Fixado'), findsOneWidget);
+      expect(find.text('Prova remarcada'), findsOneWidget);
+      expect(
+        find.text('Professora Ana · 20/09 10:30 · com anexo'),
+        findsOneWidget,
+      );
+      expect(find.text('Aviso sem assunto'), findsOneWidget);
+      expect(find.text('20/09 10:30 · metaturma'), findsOneWidget);
+      expect(find.text('Olá, turma'), findsNWidgets(2));
+      expect(find.text('Moodle · atualizado em 21/09 11:13'), findsOneWidget);
+      expect(find.text('Mostrar mais'), findsNothing);
+      expect(find.byKey(const Key('course-hub-notices-toggle')), findsNothing);
+
+      await tapVisible(
+        tester,
+        find.byKey(const Key('course-hub-notice-open-3')),
+      );
+      expect(opened, [
+        Uri.parse('https://virtual.ufmg.br/20262/mod/forum/discuss.php?d=3'),
+      ]);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('long texts expand and long lists show every notice', (
+      tester,
+    ) async {
+      final long = 'Conteúdo do aviso ' * 20;
+      await pumpHub(
+        tester,
+        _Notices(
+          _noticeSnapshot([
+            _notice(9, text: long),
+            for (var index = 8; index > 2; index--) _notice(index, text: ''),
+          ]),
+        ),
+      );
+
+      expect(find.text('Mostrar todos os 7 avisos'), findsOneWidget);
+      expect(find.byKey(const Key('course-hub-notice-101-3')), findsNothing);
+      Text body() => tester.widget<Text>(find.text(long));
+      expect(body().maxLines, 3);
+      await tapVisible(tester, find.text('Mostrar mais'));
+      expect(body().maxLines, isNull);
+      await tapVisible(tester, find.text('Mostrar menos'));
+      expect(body().maxLines, 3);
+
+      await tapVisible(tester, find.text('Mostrar todos os 7 avisos'));
+      expect(find.byKey(const Key('course-hub-notice-101-3')), findsOneWidget);
+      await tapVisible(tester, find.text('Mostrar menos avisos'));
+      expect(find.byKey(const Key('course-hub-notice-101-3')), findsNothing);
+    });
+
+    testWidgets('an empty snapshot says no notice was published', (
+      tester,
+    ) async {
+      await pumpHub(tester, _Notices(_noticeSnapshot(const [])));
+      expect(find.text('Nenhum aviso publicado no Moodle'), findsOneWidget);
+      expect(find.text('Moodle · atualizado em 21/09 11:13'), findsOneWidget);
+    });
+
+    testWidgets('a notice that cannot be opened is explained', (tester) async {
+      for (final launcher in <Future<bool> Function(Uri)>[
+        (_) async => false,
+        (_) async => throw StateError('no browser'),
+      ]) {
+        await pumpHub(
+          tester,
+          _Notices(_noticeSnapshot([_notice(5)])),
+          openExternalUri: launcher,
+        );
+        await tapVisible(
+          tester,
+          find.byKey(const Key('course-hub-notice-open-5')),
+        );
+        expect(
+          find.text('Não foi possível abrir o aviso no Moodle.'),
+          findsOneWidget,
+        );
+        ScaffoldMessenger.of(
+          tester.element(find.byType(CourseHubPage)),
+        ).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+      }
+    });
+
+    testWidgets('uses the platform launcher by default', (tester) async {
+      const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(launcherChannel, (call) async {
+            calls.add(call);
+            return true;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(launcherChannel, null),
+      );
+      await pumpHub(tester, _Notices(_noticeSnapshot([_notice(5)])));
+      await tapVisible(
+        tester,
+        find.byKey(const Key('course-hub-notice-open-5')),
+      );
+      expect(
+        calls.map((call) => (call.arguments as Map)['url']),
+        contains('https://virtual.ufmg.br/20262/mod/forum/discuss.php?d=5'),
+      );
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('no snapshot, a failed read or another term show nothing', (
+      tester,
+    ) async {
+      for (final notices in <CourseNoticeRepository?>[
+        null,
+        _Notices(null),
+        _Notices(Exception('offline')),
+        _Notices(_noticeSnapshot([_notice(5)], term: '2026-1')),
+      ]) {
+        await pumpHub(tester, notices);
+        expect(find.byKey(const Key('course-hub-notices')), findsNothing);
+        expect(find.text('Avisos'), findsNothing);
+      }
+    });
+  });
+
   testWidgets('hub renders a single back button', (tester) async {
     await tester.pumpWidget(
       _NavigationApp(
@@ -6179,6 +6353,8 @@ Widget _hubPage(
   BackendUFMGSessionGateway? gateway,
   Duration materialsLoadTimeout = const Duration(seconds: 20),
   CourseGradeRepository? grades,
+  CourseNoticeRepository? notices,
+  Future<bool> Function(Uri uri)? openExternalUri,
 }) => CourseHubPage(
   course: course,
   allCourses: [course],
@@ -6190,6 +6366,56 @@ Widget _hubPage(
   now: () => now,
   materialsLoadTimeout: materialsLoadTimeout,
   gradeRepository: grades,
+  noticeRepository: notices,
+  openExternalUri: openExternalUri,
+);
+
+final class _Notices implements CourseNoticeRepository {
+  _Notices(this.result);
+  final Object? result;
+  final requested = <String>[];
+  @override
+  Future<MoodleNoticeSnapshot?> readMoodleNotices(String courseId) async {
+    requested.add(courseId);
+    if (result case final Exception error) throw error;
+    return result as MoodleNoticeSnapshot?;
+  }
+}
+
+MoodleNotice _notice(
+  int discussion, {
+  bool pinned = false,
+  String origin = 'canonical',
+  String? subject = 'Prova remarcada',
+  String? author = 'Professora Ana',
+  bool hasAttachment = false,
+  String text = 'Olá, turma',
+}) => MoodleNotice(
+  discussionId: discussion,
+  postId: discussion + 5000,
+  forumId: 11,
+  cmid: 1011,
+  moodleCourseId: origin == 'canonical' ? 101 : 301,
+  origin: origin,
+  subject: subject,
+  author: author,
+  created: DateTime.utc(2026, 9, 20, 13, 30),
+  modified: DateTime.utc(2026, 9, 20, 13, 30),
+  pinned: pinned,
+  hasAttachment: hasAttachment,
+  text: text,
+  url: Uri.parse(
+    'https://virtual.ufmg.br/20262/mod/forum/discuss.php?d=$discussion',
+  ),
+);
+
+MoodleNoticeSnapshot _noticeSnapshot(
+  List<MoodleNotice> notices, {
+  String term = '2026-2',
+}) => MoodleNoticeSnapshot(
+  term: term,
+  capturedAt: DateTime.utc(2026, 9, 21, 14, 13),
+  notices: notices,
 );
 
 final class _Grades implements CourseGradeRepository {

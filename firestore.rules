@@ -352,6 +352,26 @@ service cloud.firestore {
             && data.itemsCapturedAt is timestamp));
     }
 
+    // Moodle course announcements are a source-scoped snapshot written whole
+    // on every sync that could read all of the discipline's Moodle courses.
+    function isValidMoodleNoticeSnapshot(data) {
+      return hasExactFields(data, [
+          'schemaVersion', 'term', 'noticesJson', 'noticesHash', 'capturedAt', 'announcementCount'
+        ])
+        && data.schemaVersion == 1
+        && data.term is string
+        && data.term.matches('^20[2-9][0-9]-[12]$')
+        && data.noticesJson is string
+        && data.noticesJson.size() >= 2
+        && data.noticesJson.size() <= 300000
+        && data.noticesHash is string
+        && data.noticesHash.matches('^[0-9a-f]{64}$')
+        && data.capturedAt is timestamp
+        && data.announcementCount is int
+        && data.announcementCount >= 0
+        && data.announcementCount <= 2000;
+    }
+
     match /users/{userId}/courses/{courseId} {
       allow read, delete: if owns(userId);
       allow create: if owns(userId) && isValidCourse(request.resource.data);
@@ -430,6 +450,19 @@ service cloud.firestore {
           && request.resource.data.capturedAt >= resource.data.capturedAt
           && (!('itemsCapturedAt' in resource.data)
             || request.resource.data.itemsCapturedAt >= resource.data.itemsCapturedAt);
+      }
+
+      match /noticeSnapshots/{sourceId} {
+        allow read, delete: if owns(userId);
+        allow create: if owns(userId)
+          && sourceId == 'moodle'
+          && exists(/databases/$(database)/documents/users/$(userId)/courses/$(courseId))
+          && isValidMoodleNoticeSnapshot(request.resource.data);
+        // An older, slower sync must not overwrite a newer capture.
+        allow update: if owns(userId)
+          && sourceId == 'moodle'
+          && isValidMoodleNoticeSnapshot(request.resource.data)
+          && request.resource.data.capturedAt >= resource.data.capturedAt;
       }
 
       match /teachingPlans/{planId} {
