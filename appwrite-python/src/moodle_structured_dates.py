@@ -6,7 +6,7 @@ import re
 import unicodedata
 from base64 import b64decode
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1375,6 +1375,111 @@ class MoodleStructuredDatesClient:
             },
         )
         return {course_id: items for course_id, items, _, _ in outcomes}
+
+    def fetch_course_announcements(
+        self, *, webservice_token: str, term: str, course_ids: list[int]
+    ) -> dict[int, list[dict[str, object]] | None]:
+        """Read each Moodle course's announcements (its ``news`` forum discussions).
+
+        One ``mod_forum_get_forums_by_courses`` request lists the forums of
+        every course; each ``news`` forum is then paged with
+        ``mod_forum_get_forum_discussions`` (newest modified first, bounded per
+        course, at most four courses at a time).  Only read functions are
+        called: nothing is marked as read and no view is logged.  A course
+        without a news forum yields ``[]``; a failed or malformed discussion
+        read yields ``None`` so the caller keeps that course's previous
+        snapshot; a rejected token still propagates for renewal.
+        """
+
+        if (
+            len(course_ids) > MAX_COURSES
+            or len(set(course_ids)) != len(course_ids)
+            or any(
+                type(value) is not int or not 1 <= value <= 2_147_483_647 for value in course_ids
+            )
+        ):
+            raise ValueError("invalid Moodle announcement course ids")
+        if not course_ids:
+            return {}
+        forum_value, forum_payload = self._webservice_json(
+            webservice_token,
+            term=term,
+            function="mod_forum_get_forums_by_courses",
+            args={f"courseids[{index}]": str(value) for index, value in enumerate(course_ids)},
+        )
+        forums, forum_count = _parse_news_forums(forum_value, course_ids=set(course_ids))
+        root = f"{MOODLE_ORIGIN}{_moodle_root(term)}"
+
+        def fetch_one(
+            course_id: int,
+        ) -> tuple[int, list[dict[str, object]] | None, str, int, int, bool]:
+            found: dict[int, dict[str, object]] = {}
+            size = 0
+            requests = 0
+            truncated = False
+            try:
+                for forum_id, cmid in forums.get(course_id, []):
+                    for page in range(MAX_ANNOUNCEMENTS_PER_COURSE // ANNOUNCEMENT_PAGE_SIZE):
+                        requests += 1
+                        value, payload = self._webservice_json(
+                            webservice_token,
+                            term=term,
+                            function="mod_forum_get_forum_discussions",
+                            args={
+                                "forumid": forum_id,
+                                "sortorder": 1,
+                                "page": page,
+                                "perpage": ANNOUNCEMENT_PAGE_SIZE,
+                            },
+                        )
+                        size += len(payload)
+                        discussions = _parse_forum_discussions(
+                            value, course_id=course_id, forum_id=forum_id, cmid=cmid, root=root
+                        )
+                        for discussion in discussions:
+                            found.setdefault(cast(int, discussion["discussion_id"]), discussion)
+                        if len(discussions) < ANNOUNCEMENT_PAGE_SIZE:
+                            break
+                    else:
+                        # Every page was full: older announcements stay in Moodle.
+                        truncated = True
+            except InvalidMoodleResponse as error:
+                return course_id, None, error.reason, size, requests, False
+            except MoodleUnavailable:
+                return course_id, None, "moodle_unavailable", size, requests, False
+            ordered = sorted(found.values(), key=announcement_order)
+            truncated = truncated or len(ordered) > MAX_ANNOUNCEMENTS_PER_COURSE
+            return (
+                course_id,
+                ordered[:MAX_ANNOUNCEMENTS_PER_COURSE],
+                "ok",
+                size,
+                requests,
+                truncated,
+            )
+
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(course_ids)), thread_name_prefix="moodle-announcements"
+        ) as pool:
+            outcomes = list(pool.map(fetch_one, course_ids))
+        _emit(
+            self._telemetry,
+            "moodle_course_announcements_read",
+            {
+                "term": term,
+                "course_count": len(course_ids),
+                "forum_count": forum_count,
+                "news_forum_count": sum(len(value) for value in forums.values()),
+                "request_count": 1 + sum(outcome[4] for outcome in outcomes),
+                "failed_count": sum(outcome[1] is None for outcome in outcomes),
+                "failure_reasons": sorted({outcome[2] for outcome in outcomes} - {"ok"}),
+                "announcement_count": sum(len(outcome[1] or []) for outcome in outcomes),
+                "truncated_course_count": sum(outcome[5] for outcome in outcomes),
+                "response_bytes": len(forum_payload) + sum(outcome[3] for outcome in outcomes),
+                "consumer": "course_notice_snapshot",
+            },
+        )
+        return {outcome[0]: outcome[1] for outcome in outcomes}
 
     def fetch_course_activity_module_bulk(
         self,
@@ -3692,6 +3797,142 @@ def _grade_item_text(value: object) -> str | None:
     if value is not None and not isinstance(value, str):
         raise InvalidMoodleResponse("grade_items_item_shape")
     return _course_grade_text(value, reason="grade_items_value")
+
+
+MAX_ANNOUNCEMENTS_PER_COURSE = 100
+ANNOUNCEMENT_PAGE_SIZE = 50
+MAX_ANNOUNCEMENT_SUBJECT = 255
+MAX_ANNOUNCEMENT_AUTHOR = 255
+MAX_ANNOUNCEMENT_TEXT = 4_000
+_MAX_EPOCH = 4_102_444_800  # 2100-01-01T00:00:00Z
+_FORUM_TYPE = re.compile(r"[a-z_]{1,40}")
+
+
+def _moodle_int(value: object) -> bool:
+    return type(value) is int and 1 <= value <= 2_147_483_647
+
+
+def _parse_news_forums(
+    value: object, *, course_ids: set[int]
+) -> tuple[dict[int, list[tuple[int, int]]], int]:
+    """Keep each requested course's ``news`` forums as (instance id, cmid) pairs."""
+
+    if not isinstance(value, list):
+        raise InvalidMoodleResponse("forums_shape")
+    if len(value) > MAX_CANDIDATES:
+        raise InvalidMoodleResponse("forums_limit")
+    forums: dict[int, list[tuple[int, int]]] = {}
+    seen: set[int] = set()
+    for forum in value:
+        if not isinstance(forum, dict):
+            raise InvalidMoodleResponse("forums_item_shape")
+        forum_type = forum.get("type")
+        if not isinstance(forum_type, str) or _FORUM_TYPE.fullmatch(forum_type) is None:
+            raise InvalidMoodleResponse("forums_item_shape")
+        if forum_type != "news":
+            continue
+        forum_id = forum.get("id")
+        cmid = forum.get("cmid")
+        course_id = forum.get("course")
+        if (
+            not _moodle_int(forum_id)
+            or not _moodle_int(cmid)
+            or not _moodle_int(course_id)
+            or forum_id in seen
+        ):
+            raise InvalidMoodleResponse("forums_item_shape")
+        if course_id not in course_ids:
+            raise InvalidMoodleResponse("forums_course")
+        seen.add(cast(int, forum_id))
+        forums.setdefault(cast(int, course_id), []).append((cast(int, forum_id), cast(int, cmid)))
+    return forums, len(value)
+
+
+def _parse_forum_discussions(
+    value: object, *, course_id: int, forum_id: int, cmid: int, root: str
+) -> list[dict[str, object]]:
+    """Validate one ``mod_forum_get_forum_discussions`` page into bounded announcements.
+
+    Per-user state such as ``numunread`` is deliberately not kept.
+    """
+
+    if not isinstance(value, dict) or set(value) - {"discussions", "warnings"}:
+        raise InvalidMoodleResponse("discussions_shape")
+    discussions = value.get("discussions")
+    if not isinstance(discussions, list) or not isinstance(value.get("warnings", []), list):
+        raise InvalidMoodleResponse("discussions_shape")
+    if len(discussions) > ANNOUNCEMENT_PAGE_SIZE:
+        raise InvalidMoodleResponse("discussions_limit")
+    announcements: list[dict[str, object]] = []
+    for raw in discussions:
+        if not isinstance(raw, dict):
+            raise InvalidMoodleResponse("discussions_item_shape")
+        discussion_id = raw.get("discussion")
+        post_id = raw.get("id")
+        created = raw.get("created")
+        modified = raw.get("modified")
+        subject = raw.get("subject")
+        name = raw.get("name")
+        author = raw.get("userfullname")
+        pinned = raw.get("pinned", False)
+        if (
+            not _moodle_int(discussion_id)
+            or not _moodle_int(post_id)
+            or any(
+                type(stamp) is not int or not 0 <= stamp <= _MAX_EPOCH
+                for stamp in (created, modified)
+            )
+            or (subject is not None and not isinstance(subject, str))
+            or (name is not None and not isinstance(name, str))
+            or (author is not None and not isinstance(author, str))
+            or type(pinned) not in {bool, int}
+            or (raw.get("message") is not None and not isinstance(raw.get("message"), str))
+        ):
+            raise InvalidMoodleResponse("discussions_item_shape")
+        title = _announcement_line(subject) or _announcement_line(name)
+        text = " ".join(plain_activity_text(raw.get("message")).split())
+        announcements.append(
+            {
+                "discussion_id": discussion_id,
+                "post_id": post_id,
+                "forum_id": forum_id,
+                "cmid": cmid,
+                "moodle_course_id": course_id,
+                "subject": title[:MAX_ANNOUNCEMENT_SUBJECT] or None,
+                "author": _announcement_line(author)[:MAX_ANNOUNCEMENT_AUTHOR] or None,
+                "created": created,
+                "modified": modified,
+                "pinned": bool(pinned),
+                "has_attachment": _has_attachment(raw.get("attachment")),
+                "text": text[:MAX_ANNOUNCEMENT_TEXT],
+                "url": f"{root}/mod/forum/discuss.php?d={discussion_id}",
+            }
+        )
+    return announcements
+
+
+def _announcement_line(value: str | None) -> str:
+    return " ".join(html.unescape(value or "").split())
+
+
+def _has_attachment(value: object) -> bool:
+    if value is None or type(value) is bool:
+        return bool(value)
+    if type(value) is int:
+        return value != 0
+    if isinstance(value, str):
+        return value not in {"", "0"}
+    raise InvalidMoodleResponse("discussions_item_shape")
+
+
+def announcement_order(announcement: Mapping[str, object]) -> tuple[bool, int, int]:
+    """Pinned first, then the most recently modified, then the newest discussion."""
+
+    return (
+        not announcement["pinned"],
+        -cast(int, announcement["modified"]),
+        -cast(int, announcement["discussion_id"]),
+    )
 
 
 def _is_diario_request_url(value: object) -> bool:

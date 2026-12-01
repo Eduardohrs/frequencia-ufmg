@@ -973,3 +973,77 @@ describe("SIGA study plan snapshot", () => {
     }
   });
 });
+
+describe("Moodle notice snapshots", () => {
+  const noticePath = (userId, sourceId = "moodle") =>
+    `${coursePath(userId)}/noticeSnapshots/${sourceId}`;
+  const capturedAt = Timestamp.fromDate(new Date("2026-09-21T14:13:20Z"));
+  const later = Timestamp.fromDate(new Date("2026-09-22T14:13:20Z"));
+  const snapshot = (overrides = {}) => ({
+    schemaVersion: 1,
+    term: "2026-2",
+    noticesJson: '{"notices":[]}',
+    noticesHash: "a".repeat(64),
+    capturedAt,
+    announcementCount: 0,
+    ...overrides,
+  });
+
+  test("are owner-only, source-scoped and require the course", async () => {
+    await assertFails(setDoc(doc(dbFor("alice"), noticePath("alice")), snapshot()));
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), noticePath("alice"));
+    await assertSucceeds(setDoc(own, snapshot()));
+    await assertSucceeds(getDoc(own));
+    await assertFails(getDoc(doc(dbFor("bob"), noticePath("alice"))));
+    await assertFails(getDoc(doc(anonymousDb(), noticePath("alice"))));
+    await assertFails(setDoc(doc(dbFor("bob"), noticePath("alice")), snapshot()));
+    await assertFails(setDoc(doc(dbFor("alice"), noticePath("alice", "diario")), snapshot()));
+    await assertSucceeds(
+      getDocs(collection(dbFor("alice"), `${coursePath("alice")}/noticeSnapshots`)),
+    );
+    await assertSucceeds(deleteDoc(own));
+  });
+
+  test("accept a bounded snapshot with its count", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), noticePath("alice"));
+    await assertSucceeds(
+      setDoc(own, snapshot({ noticesJson: "x".repeat(300000), announcementCount: 2000 })),
+    );
+  });
+
+  test("reject fields, values and sizes outside the contract", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), noticePath("alice"));
+    const { announcementCount: _count, ...withoutCount } = snapshot();
+    const invalid = [
+      snapshot({ schemaVersion: 2 }),
+      snapshot({ term: "2026-3" }),
+      snapshot({ term: 20262 }),
+      snapshot({ noticesJson: 1 }),
+      snapshot({ noticesJson: "x" }),
+      snapshot({ noticesJson: "x".repeat(300001) }),
+      snapshot({ noticesHash: "nope" }),
+      snapshot({ noticesHash: "A".repeat(64) }),
+      snapshot({ capturedAt: "2026-09-21" }),
+      snapshot({ announcementCount: -1 }),
+      snapshot({ announcementCount: 2001 }),
+      snapshot({ announcementCount: 1.5 }),
+      snapshot({ numunread: 3 }),
+      withoutCount,
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(own, data));
+    }
+  });
+
+  test("never let an older capture overwrite a newer one", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), noticePath("alice"));
+    await assertSucceeds(setDoc(own, snapshot({ capturedAt: later })));
+    await assertFails(setDoc(own, snapshot()));
+    await assertFails(updateDoc(own, { capturedAt }));
+    await assertSucceeds(setDoc(own, snapshot({ capturedAt: later, announcementCount: 1 })));
+  });
+});

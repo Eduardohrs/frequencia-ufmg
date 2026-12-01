@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../observability/app_logger.dart';
 import 'academic_repositories.dart';
 import 'course_grade_snapshot.dart';
+import 'course_notice_snapshot.dart';
 import 'document_store.dart';
 import 'firebase_document_store.dart';
 
@@ -47,6 +48,17 @@ CourseGradeRepository createFirebaseCourseGradeRepository(
   String userId,
   AppLogger logger,
 ) => FirestoreCourseGradeRepository(
+  userId: userId,
+  store: TimeoutDocumentStore(
+    FirebaseDocumentStore(FirebaseFirestore.instance),
+  ),
+  logger: logger,
+);
+
+CourseNoticeRepository createFirebaseCourseNoticeRepository(
+  String userId,
+  AppLogger logger,
+) => FirestoreCourseNoticeRepository(
   userId: userId,
   store: TimeoutDocumentStore(
     FirebaseDocumentStore(FirebaseFirestore.instance),
