@@ -5,11 +5,18 @@ background syncs therefore reuse the last SIGA import (courses and meetings
 already persisted in Firestore) and run Moodle on the mobile token, which
 outlives the UFMG LTPA. SIGA is re-read when:
 
-* the user asks for it ("Consultar novamente todas as fontes" -> ``force``);
+* the user asks for it ("Sincronizar tudo" with "Atualizar também matrícula e
+  planos" -> ``force``);
 * the stored ``next_automatic_sync_at`` (daily near enrollment, then the next
   term change) has passed;
 * the last successful read is older than ``max_age_days`` (default 7);
-* no SIGA read was ever recorded.
+* no SIGA read was ever recorded;
+* the SIGA study plan (``users/{uid}/studyPlan/current``) was never saved, so
+  accounts that predate the study plan get it on their next sync with a valid
+  UFMG session. This costs one document GET, only when every other rule would
+  skip SIGA and the last SIGA read is at least 6 h old (so a plan that keeps
+  failing is retried at most every 6 h); if that read fails, the other rules
+  decide alone.
 
 When a non-forced refresh finds no usable UFMG session, the sync continues
 without SIGA; the existing ``GET /v1/ufmg/session`` status tells the app to
@@ -27,6 +34,8 @@ from ufmg_session_store import UFMGReauthenticationRequired
 DEFAULT_MAX_AGE_DAYS = 7
 _COLLECTION = "sigaState"
 _DOCUMENT = "current"
+_STUDY_PLAN = ("studyPlan", "current")
+_STUDY_PLAN_RETRY = timedelta(hours=6)
 
 
 class _Store(Protocol):
@@ -72,6 +81,18 @@ class SigaRefreshState:
         except (FirestoreNotFound, KeyError, TypeError):
             return None
 
+    def study_plan_missing(self) -> bool:
+        """True only when Firestore confirms the study plan was never saved."""
+
+        try:
+            self._store.get_user_document(*_STUDY_PLAN)
+        except FirestoreNotFound:
+            return True
+        except Exception:
+            # Best effort: an unreadable document never forces a SIGA read.
+            return False
+        return False
+
     def save(self, checked_at: str, next_automatic_sync_at: str) -> None:
         self._store.patch_user_document(
             _COLLECTION,
@@ -115,6 +136,15 @@ class OnDemandSigaSync:
     ) -> dict[str, object]:
         stored = self._state.read()
         reason = self._refresh_reason(stored, now)
+        if (
+            reason is None
+            and stored is not None
+            and datetime.fromtimestamp(now, UTC) - _parse(stored[0]) >= _STUDY_PLAN_RETRY
+            and self._state.study_plan_missing()
+        ):
+            # Bounded: a SIGA read updates checkedAt, so a plan that keeps
+            # failing to save is retried at most once per _STUDY_PLAN_RETRY.
+            reason = "study_plan_missing"
         if reason is None:
             assert stored is not None
             self._emit("siga_refresh_skipped", {"reason": "fresh_snapshot"}, stored, now)

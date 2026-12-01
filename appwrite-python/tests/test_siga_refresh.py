@@ -17,10 +17,18 @@ def iso(epoch: int) -> str:
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, study_plan: Exception | None = None) -> None:
         self.doc: dict[str, Any] | None = None
+        # None: the study plan document exists.
+        self.study_plan = study_plan
+        self.study_plan_reads = 0
 
     def get_user_document(self, *segments: str) -> dict[str, Any]:
+        if segments == ("studyPlan", "current"):
+            self.study_plan_reads += 1
+            if self.study_plan is not None:
+                raise self.study_plan
+            return {"fields": {"schemaVersion": {"integerValue": "1"}}}
         assert segments == ("sigaState", "current")
         if self.doc is None:
             raise FirestoreNotFound()
@@ -125,6 +133,47 @@ def test_refresh_triggers(checked, next_at, force, trigger):
     assert events[-1][1]["trigger"] == trigger
 
 
+def test_missing_study_plan_reads_siga_even_when_the_snapshot_is_fresh():
+    store, siga, events = Store(study_plan=FirestoreNotFound()), Siga(), []
+    SigaRefreshState(store).save(iso(NOW - DAY), iso(NOW + 2 * DAY))
+    build(store, siga, events=events).sync_siga("user", now=NOW)
+    assert siga.calls == 1 and store.study_plan_reads == 1
+    assert events[-1][0] == "siga_refresh_completed"
+    assert events[-1][1]["trigger"] == "study_plan_missing"
+
+
+def test_study_plan_is_not_read_when_siga_is_already_due():
+    store, siga = Store(study_plan=FirestoreNotFound()), Siga()
+    build(store, siga).sync_siga("user", now=NOW)
+    assert siga.calls == 1 and store.study_plan_reads == 0
+
+
+def test_unreadable_study_plan_falls_back_to_the_schedule():
+    store, siga, events = Store(study_plan=OSError("offline")), Siga(), []
+    SigaRefreshState(store).save(iso(NOW - DAY), iso(NOW + 2 * DAY))
+    build(store, siga, events=events).sync_siga("user", now=NOW)
+    assert siga.calls == 0 and store.study_plan_reads == 1
+    assert events[-1] == (
+        "siga_refresh_skipped",
+        {"reason": "fresh_snapshot", "force": False, "snapshot_age_hours": 24.0},
+    )
+
+
+def test_missing_study_plan_without_ufmg_session_is_deferred():
+    store, events = Store(study_plan=FirestoreNotFound()), []
+    SigaRefreshState(store).save(iso(NOW - DAY), iso(NOW + 2 * DAY))
+    sync = build(store, Siga(UFMGReauthenticationRequired()), events=events)
+    result = sync.sync_siga("user", now=NOW)
+    assert sync.deferred_without_ufmg_session is True
+    assert result["checked_at"] == iso(NOW - DAY)
+    assert events[-1][1] == {
+        "reason": "ufmg_session_required",
+        "trigger": "study_plan_missing",
+        "force": False,
+        "snapshot_age_hours": 24.0,
+    }
+
+
 def test_missing_ufmg_session_defers_siga_for_background_syncs_only():
     store, events = Store(), []
     SigaRefreshState(store).save(iso(NOW - 8 * DAY), iso(NOW - DAY))
@@ -176,3 +225,13 @@ def test_join_side_work_is_delegated_when_the_wrapped_sync_supports_it():
     build(Store(), wrapped).join_side_work()
     assert WithSideWork.joined == 1
     build(Store(), Siga()).join_side_work()  # nothing to join
+
+
+def test_missing_study_plan_is_retried_at_most_every_six_hours():
+    # A SIGA read 2 h ago (whose plan save failed) must not trigger another
+    # SIGA read on every sync; the plan document is not even read.
+    store, siga, events = Store(study_plan=FirestoreNotFound()), Siga(), []
+    SigaRefreshState(store).save(iso(NOW - 2 * 3600), iso(NOW + 2 * DAY))
+    build(store, siga, events=events).sync_siga("user", now=NOW)
+    assert siga.calls == 0 and store.study_plan_reads == 0
+    assert events[-1][1]["reason"] == "fresh_snapshot"

@@ -46,8 +46,11 @@ class _StudyPlanPageState extends State<StudyPlanPage> {
           return const _Message(
             key: Key('study-plan-empty'),
             text:
-                'O plano de estudos ainda não foi lido do SIGA. Use '
-                '"Consultar novamente todas as fontes" para buscá-lo.',
+                'O plano de estudos ainda não foi lido do SIGA. Ele chega '
+                'sozinho na próxima sincronização com a conta UFMG '
+                'conectada. Para buscar agora: Ajustes > Conta acadêmica '
+                'UFMG > Gerenciar conexão, marque "Atualizar também '
+                'matrícula e planos" e toque em "Sincronizar tudo".',
           );
         }
         final selected = _selected < plan.plans.length ? _selected : 0;

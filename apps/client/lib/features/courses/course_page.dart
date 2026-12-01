@@ -1201,6 +1201,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             ufmgSyncSchedule: widget.ufmgSyncSchedule,
             userId: widget.user.id,
             gradeRepository: widget.gradeRepository,
+            studyPlanSource: widget.studyPlanSource,
             noticeRepository: widget.noticeRepository,
           ),
         ),
