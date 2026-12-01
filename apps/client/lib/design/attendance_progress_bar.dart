@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'app_feedback.dart';
 import 'app_theme.dart';
 
 class AttendanceProgressBar extends StatelessWidget {
@@ -30,8 +31,9 @@ class AttendanceProgressBar extends StatelessWidget {
 
     return Semantics(
       label:
-          '$present presenças, $unresolved aulas futuras ou sem registro e '
-          '$absent faltas; limite mínimo de presença em 75%',
+          '${countLabel(present, 'presença', 'presenças')}, '
+          '${countLabel(unresolved, 'aula futura ou sem registro', 'aulas futuras ou sem registro')} e '
+          '${countLabel(absent, 'falta', 'faltas')}; limite mínimo de presença em 75%',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -111,12 +113,22 @@ class AttendanceProgressBar extends StatelessWidget {
             spacing: 14,
             runSpacing: 6,
             children: [
-              _Legend(color: success, label: '$present presenças'),
+              _Legend(
+                color: success,
+                label: countLabel(present, 'presença', 'presenças'),
+              ),
               _Legend(
                 color: neutral,
-                label: '$unresolved futuras/sem registro',
+                label: countLabel(
+                  unresolved,
+                  'futura/sem registro',
+                  'futuras/sem registro',
+                ),
               ),
-              _Legend(color: colors.error, label: '$absent faltas'),
+              _Legend(
+                color: colors.error,
+                label: countLabel(absent, 'falta', 'faltas'),
+              ),
             ],
           ),
         ],

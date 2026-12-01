@@ -274,6 +274,32 @@ def _reject_internal_overlap(meetings: list[dict[str, Any]]) -> None:
             raise ScheduleOverlap("schedule overlap")
 
 
+def reject_makeup_overlap(
+    session_upserts: Iterable[Mapping[str, Any]],
+    existing_sessions: Iterable[Mapping[str, Any]],
+) -> None:
+    """Reject new or moved weekly classes that land on an active makeup session.
+
+    Makeup sessions are created individually, so a later weekly schedule must
+    not be placed on top of one, in this or in another discipline. Cancelled
+    makeups no longer occupy the time and do not block the schedule.
+    """
+
+    makeups = [
+        (str(item["id"]), _instant(item["starts_at"]), _instant(item["ends_at"]))
+        for item in existing_sessions
+        if item["calendar_status"] == "makeup"
+    ]
+    for generated in session_upserts:
+        starts_at = _instant(generated["starts_at"])
+        ends_at = _instant(generated["ends_at"])
+        for makeup_id, makeup_start, makeup_end in makeups:
+            if makeup_id == str(generated["id"]):
+                continue
+            if starts_at < makeup_end and makeup_start < ends_at:
+                raise ScheduleOverlap("schedule overlap")
+
+
 def _reject_external_overlap(
     starts_on: datetime | None,
     ends_on: datetime | None,

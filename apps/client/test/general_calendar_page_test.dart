@@ -93,7 +93,7 @@ void main() {
                 currentUserId: () => 'owner',
                 platform: 'web',
               ),
-              onOpenActivities: (course, {String? activityTitle}) async {
+              onOpenActivities: (course, {String? focusDateId}) async {
                 expect(course.id, 'poo');
                 if (fails) {
                   throw StateError('route unavailable');
@@ -709,6 +709,146 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  group('lesson detail opens the actions of that date (CW13)', () {
+    final past = _session('past', DateTime.utc(2026, 9, 14, 11));
+    final recorded = SessionRecord(
+      id: 'recorded',
+      startsAt: DateTime.utc(2026, 9, 10, 11),
+      endsAt: DateTime.utc(2026, 9, 10, 12, 40),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.one,
+      attendanceStatus: SituacaoFrequencia.present,
+      absences: 0,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final future = _session('future', DateTime.utc(2026, 9, 16, 11));
+    final repository = _Repository({
+      'poo': [past, recorded, future],
+    });
+
+    Future<List<(String, String, String)>> open(
+      WidgetTester tester,
+      SessionRecord session, {
+      String? tap,
+      List<String> expected = const [],
+      List<String> absent = const [],
+    }) async {
+      final calls = <(String, String, String)>[];
+      final store = _CalendarLogStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GeneralCalendarPage(
+            courses: courses,
+            repository: repository,
+            location: location,
+            now: () => now,
+            initialCourseId: 'poo',
+            initialDate: session.startsAt,
+            initialEntryId: session.id,
+            logger: FirestoreAppLogger(
+              store: store,
+              currentUserId: () => 'owner',
+              platform: 'web',
+            ),
+            onOpenAttendance: (course, item) async =>
+                calls.add(('attendance', course.id, item.id)),
+            onOpenLessons: (course, item) async =>
+                calls.add(('lessons', course.id, item.id)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final text in expected) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+      for (final text in absent) {
+        expect(find.text(text), findsNothing, reason: text);
+      }
+      if (tap != null) {
+        await tester.tap(find.text(tap));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('calendar-entry-close')), findsNothing);
+        expect(
+          store.records.map((e) => e['event']),
+          contains('calendar_entry_action_opened'),
+        );
+      }
+      return calls;
+    }
+
+    testWidgets('pending past class registers its own attendance', (
+      tester,
+    ) async {
+      final calls = await open(
+        tester,
+        past,
+        tap: 'Registrar frequência',
+        expected: ['Registrar frequência', 'Avaliação e reposições'],
+      );
+      expect(calls, [('attendance', 'poo', 'past')]);
+    });
+
+    testWidgets('recorded class edits attendance; lessons open at it', (
+      tester,
+    ) async {
+      final calls = await open(
+        tester,
+        recorded,
+        tap: 'Avaliação e reposições',
+        expected: ['Editar frequência'],
+      );
+      expect(calls, [('lessons', 'poo', 'recorded')]);
+    });
+
+    testWidgets('future class has no attendance action yet', (tester) async {
+      await open(
+        tester,
+        future,
+        expected: ['Avaliação e reposições'],
+        absent: ['Registrar frequência', 'Editar frequência'],
+      );
+    });
+  });
+
+  testWidgets('deadline detail opens that exact deadline by id (CW03)', (
+    tester,
+  ) async {
+    String? focused;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GeneralCalendarPage(
+          courses: courses,
+          repository: _Repository({}),
+          datesByCourse: {
+            'poo': [
+              PythonMoodleDate(
+                id: 'moodle-77',
+                courseId: 'poo',
+                courseCode: 'DCC203',
+                title: 'Entrega 1',
+                dueAt: DateTime.utc(2026, 9, 16, 23, 59),
+                kind: 'assignment',
+              ),
+            ],
+          },
+          location: location,
+          now: () => now,
+          initialCourseId: 'poo',
+          initialDate: DateTime.utc(2026, 9, 16, 23, 59),
+          initialEntryId: 'moodle-77',
+          onOpenActivities: (course, {String? focusDateId}) async =>
+              focused = '${course.id}/$focusDateId',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Registrar frequência'), findsNothing);
+    await tester.tap(find.text('Abrir prazo'));
+    await tester.pumpAndSettle();
+    expect(focused, 'poo/moodle-77');
+  });
 }
 
 CourseRecord _course(String id, String code, DateTime now) => CourseRecord(

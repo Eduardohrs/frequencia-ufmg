@@ -379,6 +379,7 @@ void main() {
 
   testWidgets('adds and validates a makeup session', (tester) async {
     final repository = _FakeSessionRepository([]);
+    final pickers = _Pickers();
     await tester.pumpWidget(
       MaterialApp(
         home: CalendarExceptionsPage(
@@ -388,6 +389,8 @@ void main() {
           location: location,
           now: () => now,
           idGenerator: () => 'makeup-1',
+          pickDate: pickers.pickDate,
+          pickTime: pickers.pickTime,
         ),
       ),
     );
@@ -398,17 +401,23 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Use uma data válida no formato AAAA-MM-DD.'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('Use um horário válido no formato HH:MM.'),
-      findsOneWidget,
-    );
+    expect(find.text('Escolha a data.'), findsOneWidget);
+    expect(find.text('Escolha o horário de início.'), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('makeup-date')), '2026-08-04');
-    await tester.enterText(find.byKey(const Key('makeup-start')), '14:00');
+    // Dismissed pickers keep the fields empty.
+    await tester.tap(find.byKey(const Key('makeup-date')));
+    await tester.tap(find.byKey(const Key('makeup-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('Escolha a data.'), findsOneWidget);
+
+    await pickers.choose(
+      tester,
+      DateTime(2026, 8, 4),
+      const TimeOfDay(hour: 14, minute: 0),
+    );
+    expect(find.text('Escolha a data.'), findsNothing);
+    expect(find.text('04/08/2026'), findsOneWidget);
+    expect(find.text('14:00'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
     await tester.pumpAndSettle();
 
@@ -465,6 +474,7 @@ void main() {
     'rejects past and failed makeup sessions and edits configuration',
     (tester) async {
       final repository = _FakeSessionRepository([]);
+      final pickers = _Pickers();
       await tester.pumpWidget(
         MaterialApp(
           home: CalendarExceptionsPage(
@@ -473,6 +483,8 @@ void main() {
             logger: _RecordingAppLogger(),
             location: location,
             now: () => now,
+            pickDate: pickers.pickDate,
+            pickTime: pickers.pickTime,
           ),
         ),
       );
@@ -493,20 +505,19 @@ void main() {
       await tester.tap(find.text('4 aulas').last);
       await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.byKey(const Key('makeup-date')),
-        '2026-07-01',
+      await pickers.choose(
+        tester,
+        DateTime(2026, 7, 1),
+        const TimeOfDay(hour: 8, minute: 0),
       );
-      await tester.enterText(find.byKey(const Key('makeup-start')), '08:00');
       await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
       await tester.pumpAndSettle();
       expect(find.text('A reposição precisa estar no futuro.'), findsOneWidget);
 
       repository.saveError = StateError('offline');
-      await tester.enterText(
-        find.byKey(const Key('makeup-date')),
-        '2099-01-05',
-      );
+      pickers.date = DateTime(2099, 1, 5);
+      await tester.tap(find.byKey(const Key('makeup-date-picker')));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
       await tester.pumpAndSettle();
       expect(
@@ -533,6 +544,7 @@ void main() {
       status: SessionCalendarStatus.cancelled,
     );
     final repository = _FakeSessionRepository([weekly, cancelled]);
+    final pickers = _Pickers();
     await tester.pumpWidget(
       MaterialApp(
         home: CalendarExceptionsPage(
@@ -542,6 +554,8 @@ void main() {
           location: location,
           now: () => now,
           idGenerator: () => 'makeup-1',
+          pickDate: pickers.pickDate,
+          pickTime: pickers.pickTime,
         ),
       ),
     );
@@ -550,8 +564,11 @@ void main() {
     await tester.tap(find.byKey(const Key('add-makeup-session')));
     await tester.pumpAndSettle();
     // 09:00 BRT (12:00Z) conflita com a aula das 08:00-09:40 BRT (11:00-12:40Z)
-    await tester.enterText(find.byKey(const Key('makeup-date')), '2099-01-05');
-    await tester.enterText(find.byKey(const Key('makeup-start')), '09:00');
+    await pickers.choose(
+      tester,
+      DateTime(2099, 1, 5),
+      const TimeOfDay(hour: 9, minute: 0),
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
     await tester.pumpAndSettle();
     expect(
@@ -561,8 +578,11 @@ void main() {
     expect(repository.sessions.length, 2); // apenas as iniciais, nada salvo
 
     // 10:00 BRT em outro dia nao conflita (a sessao cancelada nao bloqueia)
-    await tester.enterText(find.byKey(const Key('makeup-date')), '2099-01-06');
-    await tester.enterText(find.byKey(const Key('makeup-start')), '10:00');
+    await pickers.choose(
+      tester,
+      DateTime(2099, 1, 6),
+      const TimeOfDay(hour: 10, minute: 0),
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Conflita com'), findsNothing);
@@ -592,10 +612,23 @@ void main() {
     await tester.tap(find.byKey(const Key('add-makeup-session')));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byKey(const Key('makeup-date')), '2099-01-05');
-    await tester.enterText(find.byKey(const Key('makeup-start')), '08:00');
+    // Nothing is typed: both fields are read-only and open the pickers.
+    for (final key in const ['makeup-date', 'makeup-start']) {
+      expect(
+        tester
+            .widget<TextField>(
+              find.descendant(
+                of: find.byKey(Key(key)),
+                matching: find.byType(TextField),
+              ),
+            )
+            .readOnly,
+        isTrue,
+      );
+    }
+    expect(find.text('AAAA-MM-DD'), findsNothing);
 
-    // date picker: abre em 2099-01 e escolhe o dia 20
+    // date picker: abre no mês atual (08/2026) e escolhe o dia 20
     await tester.tap(find.byKey(const Key('makeup-date-picker')));
     await tester.pumpAndSettle();
     expect(find.byType(DatePickerDialog), findsOneWidget);
@@ -608,7 +641,7 @@ void main() {
           .widget<TextFormField>(find.byKey(const Key('makeup-date')))
           .controller!
           .text,
-      '2099-01-20',
+      '20/08/2026',
     );
 
     // time picker: abre e confirma, preenchendo o campo formatado
@@ -648,8 +681,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // proxima aula: 21/08 (a de 20/08 11:00Z ja passou); ListView lazy -> ainda nao buildada
+      // proxima aula: 21/08 (a de 20/08 11:00Z ja passou); a lista ja abre
+      // nela. Volta ao topo e usa o atalho.
       final target = find.text('21/08/2026 • 08:00');
+      expect(target, findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, 5000));
+      await tester.pumpAndSettle();
       expect(target, findsNothing);
 
       await tester.tap(find.byKey(const Key('jump-to-next-session')));
@@ -720,6 +757,237 @@ void main() {
       expect(top, lessThan(600));
     },
   );
+  testWidgets(
+    'makeup overlapping a class of another discipline is rejected (CW23)',
+    (tester) async {
+      final repository = _FakeSessionRepository([])
+        ..otherByCourse['calc'] = [
+          _session('calc-class', DateTime.utc(2099, 1, 5, 11), now),
+        ]
+        ..otherByCourse['remote'] = [
+          _session('remote-class', DateTime.utc(2099, 1, 7, 11), now),
+        ];
+      final pickers = _Pickers();
+      CourseRecord other(String id, String name, CourseModality modality) =>
+          CourseRecord(
+            id: id,
+            code: id.toUpperCase(),
+            name: name,
+            workload: 60,
+            term: '2099-1',
+            modality: modality,
+            createdAt: now,
+            updatedAt: now,
+          );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CalendarExceptionsPage(
+            courseId: courseId,
+            repository: repository,
+            logger: _RecordingAppLogger(),
+            location: location,
+            now: () => now,
+            idGenerator: () => 'makeup-1',
+            otherCourses: [
+              other('remote', 'EAD', CourseModality.online),
+              other('calc', 'Cálculo', CourseModality.inPerson),
+            ],
+            pickDate: pickers.pickDate,
+            pickTime: pickers.pickTime,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('add-makeup-session')));
+      await tester.pumpAndSettle();
+
+      await pickers.choose(
+        tester,
+        DateTime(2099, 1, 5),
+        const TimeOfDay(hour: 9, minute: 0),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Conflita com aula de Cálculo em 05/01/2099 às 08:00.'),
+        findsOneWidget,
+      );
+      expect(repository.saveCalls, isEmpty);
+      // Online disciplines do not occupy physical time and are not read.
+      expect(repository.listedCourses, isNot(contains('remote')));
+
+      repository.failingCourses.add('calc');
+      pickers.date = DateTime(2099, 1, 7);
+      await tester.tap(find.byKey(const Key('makeup-date-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Não foi possível conferir as aulas das outras disciplinas. '
+          'Tente novamente.',
+        ),
+        findsOneWidget,
+      );
+      expect(repository.saveCalls, isEmpty);
+
+      repository.failingCourses.clear();
+      await tester.tap(find.widgetWithText(FilledButton, 'Adicionar'));
+      await tester.pumpAndSettle();
+      expect(repository.saveCalls.single.id, 'makeup-1');
+    },
+  );
+
+  testWidgets(
+    'shows the course and separates class type from attendance (CW07/CW14)',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final currentNow = DateTime.utc(2026, 8, 20, 12);
+      final sessions = [
+        for (var day = 1; day <= 7; day++)
+          _session('s$day', DateTime.utc(2026, 8, day, 11), currentNow),
+      ];
+      sessions[0] = _session(
+        's1',
+        DateTime.utc(2026, 8, 1, 11),
+        currentNow,
+        attendanceStatus: SituacaoFrequencia.present,
+        absences: 0,
+      );
+      sessions[1] = _session(
+        's2',
+        DateTime.utc(2026, 8, 2, 11),
+        currentNow,
+        attendanceStatus: SituacaoFrequencia.arrivedLate,
+        absences: 1,
+      );
+      sessions[2] = _session(
+        's3',
+        DateTime.utc(2026, 8, 3, 11),
+        currentNow,
+        attendanceStatus: SituacaoFrequencia.leftEarly,
+        absences: 1,
+      );
+      sessions[3] = _session(
+        's4',
+        DateTime.utc(2026, 8, 4, 11),
+        currentNow,
+        attendanceStatus: SituacaoFrequencia.absent,
+        absences: 2,
+      );
+      sessions[4] = _session(
+        's5',
+        DateTime.utc(2026, 8, 5, 11),
+        currentNow,
+        status: SessionCalendarStatus.noCall,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CalendarExceptionsPage(
+            courseId: courseId,
+            courseName: 'POO',
+            repository: _FakeSessionRepository(sessions),
+            logger: _RecordingAppLogger(),
+            location: location,
+            now: () => currentNow,
+            initialSessionId: 's1',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('calendar-exceptions-course')),
+        findsOneWidget,
+      );
+      expect(find.text('POO'), findsOneWidget);
+      expect(find.text('Programada • Presente (0 faltas)'), findsOneWidget);
+      expect(
+        find.text('Programada • Chegou atrasado (1 falta)'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Programada • Saiu mais cedo (1 falta)'),
+        findsOneWidget,
+      );
+      expect(find.text('Programada • Ausente (2 faltas)'), findsOneWidget);
+      expect(find.text('Aula sem chamada'), findsOneWidget);
+      expect(find.text('Programada • Frequência não informada'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'opens positioned at the chosen session and hides attendance without roll call (CW21)',
+    (tester) async {
+      final currentNow = DateTime.utc(2026, 8, 20, 12);
+      final sessions = [
+        for (var day = 1; day <= 30; day++)
+          _session('s$day', DateTime.utc(2026, 8, day, 11), currentNow),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CalendarExceptionsPage(
+            courseId: courseId,
+            repository: _FakeSessionRepository(sessions),
+            logger: _RecordingAppLogger(),
+            location: location,
+            now: () => currentNow,
+            tracksAttendance: false,
+            initialSessionId: 's27',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final target = find.text('27/08/2026 • 08:00');
+      expect(target, findsOneWidget);
+      expect(find.text('01/08/2026 • 08:00'), findsNothing);
+      expect(find.textContaining('Frequência'), findsNothing);
+      expect(find.textContaining('Programada •'), findsNothing);
+    },
+  );
+
+  testWidgets('general access opens at the next class (CW21)', (tester) async {
+    final currentNow = DateTime.utc(2026, 8, 20, 12);
+    final sessions = [
+      for (var day = 1; day <= 30; day++)
+        _session('s$day', DateTime.utc(2026, 8, day, 11), currentNow),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CalendarExceptionsPage(
+          courseId: courseId,
+          repository: _FakeSessionRepository(sessions),
+          logger: _RecordingAppLogger(),
+          location: location,
+          now: () => currentNow,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final target = find.text('21/08/2026 • 08:00');
+    expect(target, findsOneWidget);
+    expect(find.text('01/08/2026 • 08:00'), findsNothing);
+    // Future classes have no attendance result yet.
+    expect(find.text('Programada'), findsWidgets);
+  });
+}
+
+final class _Pickers {
+  DateTime? date;
+  TimeOfDay? time;
+
+  Future<DateTime?> pickDate(BuildContext _, DateTime _) async => date;
+
+  Future<TimeOfDay?> pickTime(BuildContext _, TimeOfDay _) async => time;
+
+  Future<void> choose(WidgetTester tester, DateTime day, TimeOfDay at) async {
+    date = day;
+    time = at;
+    await tester.tap(find.byKey(const Key('makeup-date')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('makeup-start')));
+    await tester.pumpAndSettle();
+  }
 }
 
 SessionRecord _session(
@@ -771,6 +1039,9 @@ final class _FakeSessionRepository
   Object? listError;
   Object? saveError;
   final saveCalls = <SessionRecord>[];
+  final otherByCourse = <String, List<SessionRecord>>{};
+  final failingCourses = <String>{};
+  final listedCourses = <String>[];
 
   SessionRecord byId(String id) =>
       sessions.singleWhere((item) => item.id == id);
@@ -780,8 +1051,10 @@ final class _FakeSessionRepository
 
   @override
   Future<List<SessionRecord>> listSessions(String courseId) async {
+    listedCourses.add(courseId);
     if (listError case final error?) throw error;
-    return [...sessions];
+    if (failingCourses.contains(courseId)) throw StateError('offline');
+    return [...(otherByCourse[courseId] ?? sessions)];
   }
 
   @override

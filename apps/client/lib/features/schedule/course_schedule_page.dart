@@ -503,6 +503,11 @@ class _CourseSchedulePageState extends State<CourseSchedulePage> {
       builder: (_) => CalendarExceptionsPage(
         courseId: widget.course.id,
         courseName: widget.course.displayName,
+        tracksAttendance: widget.course.tracksAttendance,
+        otherCourses: [
+          for (final item in widget.allCourses)
+            if (item.id != widget.course.id) item,
+        ],
         repository: widget.sessionRepository,
         logger: widget.logger,
         location: _generator.location,

@@ -28,7 +28,7 @@ class CourseWorkspacePage extends StatefulWidget {
     this.materialFileCache,
     this.openExternalUri,
     this.snapshotCache,
-    this.focusActivityTitle,
+    this.focusDateId,
     this.datesCache,
     super.key,
   });
@@ -42,7 +42,10 @@ class CourseWorkspacePage extends StatefulWidget {
   final Future<void> Function()? onOpenCalendar;
   final MaterialFileCache? materialFileCache;
   final Future<bool> Function(Uri)? openExternalUri;
-  final String? focusActivityTitle;
+
+  /// Stable source id (`moodle-…`, `diario-…`, `manual-…`) of the deadline
+  /// to open. Deadlines are never associated with activities by title.
+  final String? focusDateId;
 
   /// Same offline snapshot the calendar uses; consulted when the remote
   /// dates read fails (CW28).
@@ -52,7 +55,9 @@ class CourseWorkspacePage extends StatefulWidget {
 }
 
 class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
-  _Section _section = _Section.activities;
+  late _Section _section = widget.focusDateId == null
+      ? _Section.activities
+      : _Section.dates;
   final _loaded = <_Section>{}, _loading = <_Section>{}, _failed = <_Section>{};
   List<PythonMoodleActivity> _activities = [];
   PythonCourseActivitySnapshot? _snapshot;
@@ -81,17 +86,18 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
   void initState() {
     super.initState();
     _files = widget.materialFileCache ?? createMaterialFileCache(widget.userId);
-    unawaited(_load(_section).then((_) => _openFocusActivity()));
+    unawaited(_load(_section).then((_) => _openFocusDate()));
   }
 
-  Future<void> _openFocusActivity() async {
-    final title = widget.focusActivityTitle?.trim();
-    if (!mounted || title == null || title.isEmpty) return;
-    final wanted = title.toLowerCase();
-    final match = _activities
-        .where((a) => a.title.trim().toLowerCase() == wanted)
-        .firstOrNull;
-    if (match != null) await _activity(match);
+  Future<void> _openFocusDate() async {
+    final id = widget.focusDateId;
+    if (!mounted || id == null || !_loaded.contains(_Section.dates)) return;
+    final match = _dates.where((date) => date.id == id).firstOrNull;
+    if (match == null) {
+      _message('Este prazo não está mais disponível.');
+      return;
+    }
+    await _showDateDetail(match);
   }
 
   @override
@@ -977,15 +983,11 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
   }
 
   Widget _dateTile(PythonMoodleDate date) {
-    final submission = _submissionForDate(date);
     return ListTile(
       key: Key('workspace-date-${date.id}'),
       contentPadding: EdgeInsets.zero,
       title: Text(compactAcademicTitle(date.title)),
-      subtitle: Text(
-        '${_displayDate(date.dueAt)} · ${_dateOrigin(date)}'
-        '${submission == null ? '' : ' · Envio: $submission'}',
-      ),
+      subtitle: Text('${_displayDate(date.dueAt)} · ${_dateOrigin(date)}'),
       onTap: _saving ? null : () => _showDateDetail(date),
       trailing: const Icon(Icons.chevron_right),
     );
@@ -997,20 +999,7 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
       ? 'Plano de ensino'
       : 'Moodle';
 
-  String? _submissionForDate(PythonMoodleDate date) {
-    final wanted = date.title.trim().toLowerCase();
-    for (final detail
-        in _snapshot?.details ?? const <PythonMoodleActivityDetail>[]) {
-      if (detail.activity.title.trim().toLowerCase() == wanted) {
-        final text = detail.submissionText.trim();
-        return text.isEmpty ? null : text;
-      }
-    }
-    return null;
-  }
-
   Future<void> _showDateDetail(PythonMoodleDate date) async {
-    final submission = _submissionForDate(date);
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -1026,13 +1015,10 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
                 style: Theme.of(sheet).textTheme.titleLarge,
               ),
               const SizedBox(height: 8),
+              Text(widget.course.displayName),
               Text('${_displayDate(date.dueAt)} · ${_dateOrigin(date)}'),
-              if (submission != null) ...[
-                const SizedBox(height: 4),
-                Text('Envio: $submission'),
-              ],
               const SizedBox(height: 16),
-              FilledButton.icon(
+              OutlinedButton.icon(
                 key: const Key('workspace-date-edit'),
                 onPressed: () {
                   Navigator.pop(sheet);

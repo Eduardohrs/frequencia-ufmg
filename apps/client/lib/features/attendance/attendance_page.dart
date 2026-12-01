@@ -441,14 +441,15 @@ class _AttendancePageState extends State<AttendancePage> {
     final day = DateTime(local.year, local.month, local.day);
     final overdue =
         !inactive && session.absences == null && day.isBefore(today);
+    // CW16: the alert highlight lasts only while the pendency is open; once
+    // resolved the card looks like any other registered class.
+    final highlighted = selected && overdue;
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       key: Key('attendance-session-${session.id}'),
       elevation: 0,
-      color: selected && overdue
+      color: highlighted
           ? colorScheme.tertiaryContainer
-          : selected
-          ? colorScheme.secondaryContainer
           : overdue
           ? colorScheme.errorContainer
           : null,
@@ -460,11 +461,7 @@ class _AttendancePageState extends State<AttendancePage> {
           children: [
             Text(_dateTime(local)),
             if (overdue) const _StatusBadge('Falta informar'),
-            // CW16: apos resolver a pendencia, o destaque continua
-            // contextual, sem rotulo de pendencia ativa.
-            if (selected && overdue)
-              const _StatusBadge('Selecionada pelo alerta'),
-            if (selected && !overdue) const _StatusBadge('Aberta pelo alerta'),
+            if (highlighted) const _StatusBadge('Selecionada pelo alerta'),
           ],
         ),
         subtitle: Column(

@@ -618,6 +618,252 @@ void main() {
     },
   );
   testWidgets(
+    'Home deadline opens that exact deadline in the course workspace (CW03)',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'Programação Orientada a Objetos',
+        nickname: 'POO',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      PythonMoodleDate deadline(String id, String title, int days) =>
+          PythonMoodleDate(
+            id: id,
+            courseId: 'course-1',
+            courseCode: 'DCC203',
+            title: title,
+            dueAt: now.add(Duration(days: days)),
+            kind: 'assignment',
+          );
+      final dates = [
+        deadline('moodle-8', 'Lista RLC', 1),
+        deadline('moodle-9', 'Lista 6', 2),
+      ];
+      final gateway = _WorkspaceGateway()..dates = dates;
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CoursePage(
+            repository: _FakeCourseRepository(courses: [course]),
+            ufmgSessionGateway: gateway,
+            overviewReadsEnabled: true,
+            overviewRepository: _FakeOverviewRepository(
+              AcademicOverviewSnapshot(
+                courses: [course],
+                sessionsByCourse: const {'course-1': []},
+                datesByCourse: {'course-1': dates},
+              ),
+            ),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository({'course-1': []}),
+            user: user,
+            logger: _RecordingAppLogger(),
+            onSignOut: () async {},
+            now: () => now,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('upcoming-course-1-moodle-9')));
+      await tester.pumpAndSettle();
+      final sheet = find.byType(BottomSheet);
+      expect(sheet, findsOneWidget);
+      expect(
+        find.descendant(of: sheet, matching: find.text('Lista 6')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('Lista RLC')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('POO')),
+        findsOneWidget,
+      );
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('upcoming-course-1-moodle-9')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Home lesson opens Aulas e reposições at that date with the course (CW13/CW14)',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'Programação Orientada a Objetos',
+        nickname: 'POO prática',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final session = SessionRecord(
+        id: 'exam',
+        startsAt: now.add(const Duration(days: 1)),
+        endsAt: now.add(const Duration(days: 1, hours: 2)),
+        lessonCount: QuantidadeAulas.two,
+        callCount: NumeroChamadas.one,
+        assessmentTitle: 'Prova 1',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final overview = _FakeOverviewRepository(
+        AcademicOverviewSnapshot(
+          courses: [course],
+          sessionsByCourse: {
+            'course-1': [session],
+          },
+        ),
+      );
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CoursePage(
+            repository: _FakeCourseRepository(courses: [course]),
+            overviewReadsEnabled: true,
+            overviewRepository: overview,
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository({
+              'course-1': [session],
+            }),
+            user: user,
+            logger: _RecordingAppLogger(),
+            onSignOut: () async {},
+            now: () => now,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('upcoming-course-1-exam')));
+      await tester.pumpAndSettle();
+      final lessons = find.byKey(const Key('calendar-entry-lessons'));
+      await tester.scrollUntilVisible(
+        lessons,
+        60,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(lessons);
+      await tester.pumpAndSettle();
+      expect(find.text('Aulas e reposições'), findsOneWidget);
+      expect(
+        find.byKey(const Key('calendar-exceptions-course')),
+        findsOneWidget,
+      );
+      expect(find.text('POO prática'), findsWidgets);
+      final loads = overview.loadCalls;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      // Summaries are reloaded after returning from the lesson actions.
+      expect(overview.loadCalls, greaterThan(loads));
+    },
+  );
+
+  testWidgets(
+    'hub calendar lesson actions act on this course and route other courses (CW13)',
+    (tester) async {
+      CourseRecord course(String id, String name) => CourseRecord(
+        id: id,
+        code: id.toUpperCase(),
+        name: name,
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      SessionRecord lesson(String id, int hour) => SessionRecord(
+        id: id,
+        startsAt: DateTime.utc(2026, 9, 27, hour),
+        endsAt: DateTime.utc(2026, 9, 27, hour, 100),
+        lessonCount: QuantidadeAulas.two,
+        callCount: NumeroChamadas.one,
+        createdAt: now,
+        updatedAt: now,
+      );
+      final poo = course('poo', 'POO');
+      final calc = course('calc', 'Cálculo');
+      final sessions = _FakeSessionRepository({
+        'poo': [lesson('p1', 9)],
+        'calc': [lesson('c1', 15)],
+      });
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CourseHubPage(
+            course: poo,
+            allCourses: [poo, calc],
+            courseRepository: _FakeCourseRepository(courses: [poo, calc]),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: sessions,
+            logger: _RecordingAppLogger(),
+            now: () => now,
+            initialSessionsByCourse: {
+              'calc': [lesson('c1', 15)],
+            },
+            onOpenCourse: (item) async => opened.add(item.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const Key('course-hub-open-calendar')),
+      );
+      await tester.tap(find.byKey(const Key('course-hub-open-calendar')));
+      await tester.pumpAndSettle();
+      await calendarDisplay(tester, 'Lista');
+      await tester.pumpAndSettle();
+
+      Future<void> act(String entry, Key action) async {
+        await tester.tap(find.text(entry));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(action),
+          60,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(find.byKey(action));
+        await tester.pumpAndSettle();
+      }
+
+      await act(
+        '06:00 – 07:40 • Programada',
+        const Key('calendar-entry-attendance'),
+      );
+      expect(find.byKey(const Key('attendance-session-p1')), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await act(
+        '06:00 – 07:40 • Programada',
+        const Key('calendar-entry-lessons'),
+      );
+      expect(find.text('Aulas e reposições'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Limpar filtros ativos'));
+      await tester.pumpAndSettle();
+      await act(
+        '12:00 – 13:40 • Programada',
+        const Key('calendar-entry-lessons'),
+      );
+      expect(opened, ['calc']);
+      expect(find.text('Aulas e reposições'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'course hub opens the owned activity workspace through both gateway configurations',
     (tester) async {
       final course = CourseRecord(
@@ -3229,7 +3475,7 @@ void main() {
       expect(find.textContaining('Próxima prova:'), findsNWidgets(2));
       expect(find.textContaining('Próxima entrega:'), findsOneWidget);
       expect(find.textContaining('Próximo evento:'), findsOneWidget);
-      expect(find.text('Saldo: 1 faltas'), findsOneWidget);
+      expect(find.text('Saldo: 1 falta'), findsOneWidget);
       expect(
         find.byTooltip(
           'Faltas que ainda podem ser usadas antes de atingir o limite de '
@@ -6129,10 +6375,19 @@ class _WorkspaceGateway extends _UFMGGateway
   }
 
   String? requested;
+  List<PythonMoodleDate>? dates;
   @override
   Future<List<PythonMoodleActivity>> listCourseActivities(String id) async {
     requested = id;
     return [];
+  }
+
+  @override
+  Future<List<PythonMoodleDate>> listCourseDates(String id) async {
+    requested = id;
+    final value = dates;
+    if (value == null) throw UnimplementedError();
+    return value;
   }
 
   @override
