@@ -27,7 +27,12 @@ from academic_date_repository import (  # noqa: E402
     AcademicDateRepository,
     InvalidAcademicDate,
 )
-from academic_sync_job import AcademicSyncJob, InvalidJob, JobCipher  # noqa: E402
+from academic_sync_job import (  # noqa: E402
+    REAUTHENTICATION_FAILURE_CODE,
+    AcademicSyncJob,
+    InvalidJob,
+    JobCipher,
+)
 from academic_sync_progress import AcademicSyncProgress  # noqa: E402
 from activity_snapshot_repository import (  # noqa: E402
     ActivitySnapshotMissing,
@@ -51,6 +56,11 @@ from course_repository import (  # noqa: E402
 )
 from course_service import InvalidCourse  # noqa: E402
 from course_sync_policy import AdaptiveTeachingPlanImporter, CourseSyncPolicy  # noqa: E402
+from credential_lifetime import (  # noqa: E402
+    CredentialLifetimeRecorder,
+    LifetimeTrackingUFMGSessionStore,
+    lifetime_recorder,
+)
 from draft_repository import DraftRepository  # noqa: E402
 from firebase_app_check import (  # noqa: E402
     FirebaseAppIdentity,
@@ -153,7 +163,7 @@ from ufmg_official_calendar import (  # noqa: E402
     OfficialCalendarUnavailable,
 )
 from ufmg_schedule_import import UFMGScheduleImportService  # noqa: E402
-from ufmg_session_service import UFMGSessionService  # noqa: E402
+from ufmg_session_service import UFMGSessionService, UFMGSessionVerifier  # noqa: E402
 from ufmg_session_store import (  # noqa: E402
     AppwriteUFMGSessionStore,
     InvalidUFMGSession,
@@ -858,7 +868,9 @@ def _ufmg_session(context: Any, origin: str | None, method: str) -> Any:
             ):
                 raise InvalidUFMGSession
             payload = raw_payload
-        service = _ufmg_session_service(context.req.headers)
+        service = _ufmg_session_service(
+            context.req.headers, cast(str, user_id), _request_scoped_telemetry(context)
+        )
         result: dict[str, Any]
         if method == "GET":
             result = service.status(cast(str, user_id), now=int(time()))
@@ -895,6 +907,7 @@ def _ufmg_session(context: Any, origin: str | None, method: str) -> Any:
     _log(
         context,
         event,
+        verification=getattr(service, "last_verification", None),
         connected=result.get("connected", False),
         created_at=result.get("created_at"),
         age_seconds=result.get("age_seconds"),
@@ -1382,6 +1395,24 @@ def _academic_sync_worker(context: Any) -> Any:
         )
         result = progress.run(lambda: service.sync(uid, now=int(time())))
         job.finish(operation, result)
+    except UFMGReauthenticationRequired:
+        # An expired UFMG session is an expected user state, not a worker crash:
+        # record it on the job for the client's reconnect flow and answer typed.
+        try:
+            job.fail(operation, REAUTHENTICATION_FAILURE_CODE)
+        except Exception as state_error:
+            _error(
+                context,
+                "academic_sync_worker_state_delivery_failed",
+                operation_id=operation,
+                reason=type(state_error).__name__,
+                original_reason=REAUTHENTICATION_FAILURE_CODE,
+                stage="terminal_state",
+            )
+        _log(context, "academic_sync_worker_reauthentication_required", operation_id=operation)
+        return _respond(
+            context, {"completed": False, "error": "ufmg_reauthentication_required"}, 401
+        )
     except Exception as error:
         try:
             job.fail(operation, type(error).__name__)
@@ -2501,13 +2532,21 @@ def _overview_repository(headers: dict[str, str], user_id: str) -> AcademicOverv
     return AcademicOverviewRepository(_firestore(headers, user_id))
 
 
-def _ufmg_session_service(headers: dict[str, str]) -> UFMGSessionService:
-    return UFMGSessionService(UFMGAuthenticator(), _ufmg_session_store(headers))
+def _ufmg_session_service(
+    headers: dict[str, str], user_id: str | None = None, telemetry: Any = None
+) -> UFMGSessionService:
+    lifetime = None if user_id is None else _credential_lifetime(headers, user_id, telemetry)
+    verifier = (
+        None
+        if lifetime is None
+        else UFMGSessionVerifier(UFMGEnrollmentClient(telemetry=telemetry), lifetime)
+    )
+    return UFMGSessionService(UFMGAuthenticator(), _ufmg_session_store(headers), verifier)
 
 
 def _ufmg_course_import_service(headers: dict[str, str], user_id: str) -> UFMGCourseImportService:
     return UFMGCourseImportService(
-        _ufmg_session_store(headers),
+        _tracked_sessions(headers, user_id, _ufmg_session_store(headers)),
         UFMGEnrollmentClient(),
         _course_repository(headers, user_id),
     )
@@ -2517,7 +2556,7 @@ def _ufmg_schedule_import_service(
     headers: dict[str, str], user_id: str
 ) -> UFMGScheduleImportService:
     return UFMGScheduleImportService(
-        _ufmg_session_store(headers),
+        _tracked_sessions(headers, user_id, _ufmg_session_store(headers)),
         UFMGEnrollmentClient(),
         _course_repository(headers, user_id),
         _schedule_repository(headers, user_id),
@@ -2526,7 +2565,7 @@ def _ufmg_schedule_import_service(
 
 
 def _ufmg_sync_service(headers: dict[str, str], user_id: str) -> UFMGSyncService:
-    sessions = _ufmg_session_store(headers)
+    sessions = _tracked_sessions(headers, user_id, _ufmg_session_store(headers))
     enrollments = UFMGEnrollmentClient()
     courses = _course_repository(headers, user_id)
     schedules = _schedule_repository(headers, user_id)
@@ -2555,6 +2594,7 @@ def _moodle_auto_refresh_client(
         tokens,
         client,
         telemetry=telemetry,
+        lifetime=lifetime_recorder(sessions),
     )
     return AutoRenewingMoodleClient(client, recovery, telemetry=telemetry)
 
@@ -2562,7 +2602,7 @@ def _moodle_auto_refresh_client(
 def _moodle_date_import_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None
 ) -> MoodleDateImportService:
-    sessions = _ufmg_session_store(headers)
+    sessions = _tracked_sessions(headers, user_id, _ufmg_session_store(headers), telemetry)
     tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
     client = MoodleStructuredDatesClient(
         telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
@@ -2634,15 +2674,15 @@ def _course_activity_service(
 ) -> CourseActivityService:
     courses = courses or _course_repository(headers, user_id)
     catalog = catalog or _moodle_material_catalog_repository(headers, user_id)
-    sessions = sessions or _ufmg_session_store(headers)
+    sessions = sessions or _tracked_sessions(
+        headers, user_id, _ufmg_session_store(headers), telemetry
+    )
     tokens = tokens or RequestCachedMoodleTokenStore(_moodle_token_store(headers))
     if client is None:
         raw_client = MoodleStructuredDatesClient(
             telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
         )
-        client = _moodle_auto_refresh_client(
-            raw_client, sessions, tokens, user_id, telemetry
-        )
+        client = _moodle_auto_refresh_client(raw_client, sessions, tokens, user_id, telemetry)
     return CourseActivityService(
         courses,
         catalog,
@@ -2670,14 +2710,14 @@ def _discovered_courses(content: Any) -> list[dict[str, object]] | None:
 def _moodle_sync_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None, *, force: bool = False
 ) -> MoodleSyncService:
-    sessions = RequestCachedUFMGSessionStore(_ufmg_session_store(headers))
+    sessions = _tracked_sessions(
+        headers, user_id, RequestCachedUFMGSessionStore(_ufmg_session_store(headers)), telemetry
+    )
     raw_client = MoodleStructuredDatesClient(
         telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
     )
     moodle_tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
-    client = _moodle_auto_refresh_client(
-        raw_client, sessions, moodle_tokens, user_id, telemetry
-    )
+    client = _moodle_auto_refresh_client(raw_client, sessions, moodle_tokens, user_id, telemetry)
     # Build all Firestore-backed snapshot dependencies on the request thread.
     # ContextVars do not propagate into ThreadPoolExecutor workers, so creating
     # them inside snapshot_sync would silently drop request-level dependency
@@ -2742,15 +2782,15 @@ def _unified_academic_sync_service(
     *,
     force: bool = False,
 ) -> UnifiedAcademicSyncService:
-    sessions = RequestCachedUFMGSessionStore(_ufmg_session_store(headers))
+    sessions = _tracked_sessions(
+        headers, user_id, RequestCachedUFMGSessionStore(_ufmg_session_store(headers)), telemetry
+    )
     enrollments = UFMGEnrollmentClient(telemetry=telemetry)
     raw_client = MoodleStructuredDatesClient(
         telemetry=telemetry, calendar_workers=_moodle_calendar_workers()
     )
     moodle_tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
-    client = _moodle_auto_refresh_client(
-        raw_client, sessions, moodle_tokens, user_id, telemetry
-    )
+    client = _moodle_auto_refresh_client(raw_client, sessions, moodle_tokens, user_id, telemetry)
     firestore = _firestore(headers, user_id)
     courses = CourseRepository(firestore)
     activity_catalog = MoodleMaterialCatalogRepository(firestore)
@@ -2867,7 +2907,7 @@ def _official_calendar_service(
 def _moodle_content_discovery_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None
 ) -> MoodleContentDiscoveryService:
-    sessions = _ufmg_session_store(headers)
+    sessions = _tracked_sessions(headers, user_id, _ufmg_session_store(headers), telemetry)
     tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
     client = MoodleStructuredDatesClient(telemetry=telemetry)
     return MoodleContentDiscoveryService(
@@ -2908,7 +2948,7 @@ def _moodle_mobile_capability_service(
 def _moodle_material_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None
 ) -> MoodleMaterialService:
-    sessions = _ufmg_session_store(headers)
+    sessions = _tracked_sessions(headers, user_id, _ufmg_session_store(headers), telemetry)
     tokens = RequestCachedMoodleTokenStore(_moodle_token_store(headers))
     client = MoodleStructuredDatesClient(telemetry=telemetry)
     return MoodleMaterialService(
@@ -2929,7 +2969,7 @@ def _moodle_teaching_plan_import_service(
 ) -> MoodleTeachingPlanImportService:
     firestore = _firestore(headers, user_id)
     return MoodleTeachingPlanImportService(
-        _ufmg_session_store(headers),
+        _tracked_sessions(headers, user_id, _ufmg_session_store(headers)),
         MoodleStructuredDatesClient(),
         _course_repository(headers, user_id),
         TeachingPlanRepository(firestore),
@@ -2943,12 +2983,34 @@ def _moodle_teaching_plan_batch_service(
     """Batch import reuses one decrypted UFMG session for the whole request."""
     firestore = _firestore(headers, user_id)
     return MoodleTeachingPlanImportService(
-        RequestCachedUFMGSessionStore(_ufmg_session_store(headers)),
+        _tracked_sessions(
+            headers, user_id, RequestCachedUFMGSessionStore(_ufmg_session_store(headers))
+        ),
         MoodleStructuredDatesClient(),
         _course_repository(headers, user_id),
         TeachingPlanRepository(firestore),
         AcademicDateRepository(firestore),
     )
+
+
+def _credential_lifetime(
+    headers: dict[str, str], user_id: str, telemetry: Any = None
+) -> CredentialLifetimeRecorder | None:
+    """Build the best-effort lifetime recorder; evidence never blocks a request."""
+
+    try:
+        return CredentialLifetimeRecorder(_firestore(headers, user_id), telemetry=telemetry)
+    except Exception:
+        return None
+
+
+def _tracked_sessions(
+    headers: dict[str, str], user_id: str, store: Any, telemetry: Any = None
+) -> Any:
+    """Record UFMG session rejections and SIGA/SAML successes on sync paths."""
+
+    lifetime = _credential_lifetime(headers, user_id, telemetry)
+    return store if lifetime is None else LifetimeTrackingUFMGSessionStore(store, lifetime)
 
 
 def _ufmg_session_store(headers: dict[str, str]) -> AppwriteUFMGSessionStore:

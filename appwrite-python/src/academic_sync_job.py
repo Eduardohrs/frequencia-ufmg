@@ -14,6 +14,7 @@ from firestore_rest import FirestoreConflict, FirestoreNotFound, FirestoreRestCl
 from sync_timing import _emit as emit_telemetry
 
 LEASE_SECONDS = 1800
+REAUTHENTICATION_FAILURE_CODE = "UFMGReauthenticationRequired"
 
 
 class InvalidJob(ValueError):
@@ -88,6 +89,12 @@ class AcademicSyncJob:
             and self.now() - value["started_at"] > LEASE_SECONDS
         ):
             value.update(status="failed", failure_code="worker_deadline_exceeded")
+        if value["status"] == "failed" and value.get("failure_code") == (
+            REAUTHENTICATION_FAILURE_CODE
+        ):
+            # Additive, typed reason for clients; failure_code stays unchanged
+            # for installed apps that already map it.
+            value["error"] = "ufmg_reauthentication_required"
         return dict(value)
 
     def _write(self, value: dict[str, Any], previous: dict[str, Any] | None) -> None:

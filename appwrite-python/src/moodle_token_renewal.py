@@ -8,6 +8,11 @@ from threading import Lock
 from time import perf_counter, time
 from typing import Any, Protocol
 
+from credential_lifetime import (
+    MOODLE_TOKEN,
+    UFMG_SESSION,
+    CredentialLifetimeRecorder,
+)
 from moodle_structured_dates import MoodleMobileAuthorization
 from moodle_token_store import (
     MoodleAuthorizationRequired,
@@ -39,9 +44,7 @@ class _Tokens(Protocol):
 
 
 class _Issuer(Protocol):
-    def authorize_mobile_download(
-        self, token: str, *, term: str
-    ) -> MoodleMobileAuthorization: ...
+    def authorize_mobile_download(self, token: str, *, term: str) -> MoodleMobileAuthorization: ...
 
 
 class MoodleCredentialRecovery:
@@ -56,7 +59,9 @@ class MoodleCredentialRecovery:
         *,
         telemetry: Telemetry | None = None,
         clock: Callable[[], float] = time,
+        lifetime: CredentialLifetimeRecorder | None = None,
     ) -> None:
+        self._lifetime = lifetime
         self._user_id = user_id
         self._sessions = sessions
         self._tokens = tokens
@@ -94,9 +99,12 @@ class MoodleCredentialRecovery:
                 )
                 return current
 
-            old_lifetime = (
-                credential_lifetime_fields(current, now) if current is not None else {}
-            )
+            old_lifetime = credential_lifetime_fields(current, now) if current is not None else {}
+            old_first_seen_at = current.first_seen_at if current is not None else None
+            if self._lifetime is not None:
+                self._lifetime.record_event(
+                    MOODLE_TOKEN, "rejected", first_seen_at=old_first_seen_at, observed_at=now
+                )
             _emit(
                 self._telemetry,
                 "moodle_token_refresh_started",
@@ -141,6 +149,13 @@ class MoodleCredentialRecovery:
                     expires_at=getattr(metadata, "expires_at", None),
                 )
             except Exception as error:
+                if self._lifetime is not None:
+                    self._lifetime.record_event(
+                        MOODLE_TOKEN,
+                        "renewal_failed",
+                        first_seen_at=old_first_seen_at,
+                        observed_at=now,
+                    )
                 reason = getattr(error, "reason", type(error).__name__)
                 _emit(
                     self._telemetry,
@@ -152,12 +167,8 @@ class MoodleCredentialRecovery:
                         "reason": reason if isinstance(reason, str) else type(error).__name__,
                         "duration_ms": round((perf_counter() - started) * 1_000, 3),
                         "old_credential_age_seconds": old_lifetime.get("credential_age_seconds"),
-                        "old_credential_expiry_known": old_lifetime.get(
-                            "credential_expiry_known"
-                        ),
-                        "old_credential_expires_at": old_lifetime.get(
-                            "credential_expires_at"
-                        ),
+                        "old_credential_expiry_known": old_lifetime.get("credential_expiry_known"),
+                        "old_credential_expires_at": old_lifetime.get("credential_expires_at"),
                         "ufmg_session_age_seconds": (
                             max(0, now - session.created_at) if session is not None else None
                         ),
@@ -171,6 +182,14 @@ class MoodleCredentialRecovery:
                 )
                 raise
 
+            if self._lifetime is not None:
+                self._lifetime.record_event(
+                    MOODLE_TOKEN, "renewed", first_seen_at=old_first_seen_at, observed_at=now
+                )
+                # Moodle accepted the saved UFMG session through SAML.
+                self._lifetime.record_success(
+                    UFMG_SESSION, first_seen_at=session.created_at, observed_at=now
+                )
             _emit(
                 self._telemetry,
                 "moodle_token_refresh_succeeded",
@@ -180,9 +199,7 @@ class MoodleCredentialRecovery:
                     "trigger": "confirmed_invalid_token",
                     "duration_ms": round((perf_counter() - started) * 1_000, 3),
                     "old_credential_age_seconds": old_lifetime.get("credential_age_seconds"),
-                    "old_credential_expiry_known": old_lifetime.get(
-                        "credential_expiry_known"
-                    ),
+                    "old_credential_expiry_known": old_lifetime.get("credential_expiry_known"),
                     "old_credential_expires_at": old_lifetime.get("credential_expires_at"),
                     "ufmg_session_age_seconds": max(0, now - session.created_at),
                     "ufmg_session_expiry_known": session.expires_at is not None,
@@ -248,9 +265,7 @@ class AutoRenewingMoodleClient:
                 # If a cached replacement was rejected, treat that replacement
                 # as the rejected credential. Passing the original token here
                 # would make recovery incorrectly reuse the same bad replacement.
-                rejected_token = (
-                    effective.webservice_token if effective is not None else supplied
-                )
+                rejected_token = effective.webservice_token if effective is not None else supplied
                 _emit(
                     self._telemetry,
                     "moodle_token_rejected",
@@ -261,9 +276,7 @@ class AutoRenewingMoodleClient:
                         "retry_limit": 1,
                     },
                 )
-                replacement = self._recovery.refresh(
-                    rejected_token, term=term, operation=name
-                )
+                replacement = self._recovery.refresh(rejected_token, term=term, operation=name)
                 self._remember(supplied, replacement)
                 if rejected_token != supplied:
                     self._remember(rejected_token, replacement)

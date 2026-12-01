@@ -466,6 +466,10 @@ void main() {
           '{"operation_id":"sync-test123","status":"failed","failure_code":"MoodleUnavailable"}',
           200,
         ),
+        'typed-reauth': () => http.Response(
+          '{"operation_id":"sync-test123","status":"failed","failure_code":"worker_failed","error":"ufmg_reauthentication_required"}',
+          200,
+        ),
         'replaced': () => http.Response(
           '{"operation_id":"other-operation","status":"running"}',
           200,
@@ -478,6 +482,7 @@ void main() {
       final expected = {
         'ufmg-reauth': PythonBackendError.ufmgReauthenticationRequired,
         'other-failure': PythonBackendError.unavailable,
+        'typed-reauth': PythonBackendError.ufmgReauthenticationRequired,
         'replaced': PythonBackendError.invalidResponse,
         'running': PythonBackendError.jobUnobserved,
       };

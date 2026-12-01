@@ -11,6 +11,7 @@ from academic_date_repository import InvalidAcademicDate
 from appwrite_storage import StorageNotProvisioned, StorageUnavailable
 from course_repository import DuplicateCourseCode
 from course_service import InvalidCourse
+from credential_lifetime import LifetimeTrackingUFMGSessionStore
 from firebase_app_check import FirebaseAppIdentity, InvalidAppCheck
 from firebase_identity import InvalidIdentity
 from firestore_rest import (
@@ -40,6 +41,10 @@ from ufmg_session_store import (
     UFMGSessionStoreUnavailable,
 )
 
+
+def _untracked(store: Any) -> Any:
+    """Unwrap the lifetime-evidence wrapper that sync factories add."""
+    return store._store if isinstance(store, LifetimeTrackingUFMGSessionStore) else store
 
 def test_sync_concurrency_environment_falls_back_to_safe_defaults(
     monkeypatch: pytest.MonkeyPatch,
@@ -341,7 +346,7 @@ def test_moodle_sync_factory_shares_one_client_across_all_remote_stages(
     # One request-cached session wrapper around the raw store, shared by every
     # remote stage of this sync.
     shared_sessions = service._dates._sessions
-    assert shared_sessions._store is sessions
+    assert _untracked(shared_sessions)._store is sessions
     assert service._dates._client._client is client
     assert service._dates._courses is courses
     assert service._dates._dates._firestore is firestore
@@ -1473,7 +1478,7 @@ def test_moodle_mobile_capability_factory_uses_server_dependencies(
 
     service = function._moodle_mobile_capability_service({})
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
     assert service._tokens is values["tokens"]
 
@@ -1800,7 +1805,7 @@ def test_moodle_diario_plan_factory_uses_server_dependencies(
 
     service = function._moodle_diario_plan_service({})
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
 
 
@@ -2000,7 +2005,7 @@ def test_teaching_plan_import_factory_shares_firestore(
 
     service = function._moodle_teaching_plan_import_service({}, "user-1")
 
-    assert service._sessions is values["sessions"]
+    assert _untracked(service._sessions) is values["sessions"]
     assert service._client is values["client"]
     assert service._courses == "courses"
     assert service._plans._firestore is values["firestore"]
@@ -2307,7 +2312,7 @@ def test_moodle_content_discovery_factory_uses_server_dependencies(
 
     monkeypatch.setattr(function, "MoodleContentDiscoveryService", Service)
     assert function._moodle_content_discovery_service({}, "user").__class__ is Service
-    assert captured[0] is values["sessions"]
+    assert _untracked(captured[0]) is values["sessions"]
     assert captured[1]._client is values["client"]
     assert captured[2:] == (values["courses"], values["catalog"])
     assert options["tokens"] is values["tokens"]
@@ -2468,7 +2473,7 @@ def test_moodle_date_import_factory_composes_only_server_side_dependencies(
 
     monkeypatch.setattr(function, "MoodleDateImportService", Service)
     assert function._moodle_date_import_service({}, "user").__class__ is Service
-    assert captured[0] is values["sessions"]
+    assert _untracked(captured[0]) is values["sessions"]
     assert captured[1]._client is values["client"]
     assert captured[2:] == (values["courses"], values["dates"])
     assert captured_tokens is values["tokens"]
