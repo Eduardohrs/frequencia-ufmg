@@ -16,6 +16,7 @@ import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
 import '../../data/course_grade_snapshot.dart';
 import '../../data/course_notice_snapshot.dart';
+import '../../data/study_plan.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../design/attendance_progress_bar.dart';
 import '../../design/app_theme.dart';
@@ -64,6 +65,7 @@ class CourseHubPage extends StatefulWidget {
     this.androidOfflineQueueEnabled = false,
     this.materialsLoadTimeout = const Duration(seconds: 20),
     this.gradeRepository,
+    this.studyPlanSource,
     this.noticeRepository,
     this.openExternalUri,
     super.key,
@@ -104,6 +106,9 @@ class CourseHubPage extends StatefulWidget {
   /// Saved Moodle grades; `null` hides the grade card entirely.
   final CourseGradeRepository? gradeRepository;
 
+  /// Saved SIGA study plan, read for the course's official final result.
+  final StudyPlanSource? studyPlanSource;
+
   /// Saved Moodle announcements; `null` hides the "Avisos" card entirely.
   final CourseNoticeRepository? noticeRepository;
 
@@ -119,6 +124,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
   List<SessionRecord> _sessions = const [];
   PythonMoodleCourseContent? _materials;
   MoodleGradeSnapshot? _grades;
+  SigaCourseResult? _siga;
   MoodleNoticeSnapshot? _notices;
   bool _sessionsFailed = false;
   bool _courseFailed = false;
@@ -225,6 +231,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
     // The catalog is independent: it must not block attendance and timetable.
     unawaited(_loadMaterials());
     unawaited(_loadGrades());
+    unawaited(_loadSigaResult());
     unawaited(_loadNotices());
     await Future.wait([
       if (refresh && widget.refreshOverview != null)
@@ -294,6 +301,25 @@ class _CourseHubPageState extends State<CourseHubPage> {
     } catch (_) {
       // The repository already logged the failure and had no saved copy:
       // grades stay hidden instead of showing an error.
+    }
+  }
+
+  int _sigaGeneration = 0;
+  Future<void> _loadSigaResult() async {
+    final source = widget.studyPlanSource;
+    if (source == null) return;
+    final generation = ++_sigaGeneration;
+    try {
+      final load = await source.load();
+      if (!mounted || generation != _sigaGeneration) return;
+      setState(
+        () => _siga = load.snapshot?.resultFor(
+          code: _course.code,
+          term: _course.term,
+        ),
+      );
+    } catch (_) {
+      // Without a readable study plan the card shows Moodle only.
     }
   }
 
@@ -902,9 +928,9 @@ class _CourseHubPageState extends State<CourseHubPage> {
     final side = Column(
       children: [
         _materialsSection(),
-        if (_grades case final grades?) ...[
+        if (_grades != null || _siga != null) ...[
           const SizedBox(height: 28),
-          _gradesSection(grades),
+          _gradesSection(_grades, _siga),
         ],
         if (_notices case final notices?) ...[
           const SizedBox(height: 28),
@@ -1092,12 +1118,94 @@ class _CourseHubPageState extends State<CourseHubPage> {
     );
   }
 
-  Widget _gradesSection(MoodleGradeSnapshot grades) {
+  // Reconciliation between the two grade sources:
+  // * SIGA is the official final result of the course; when it has one, that
+  //   is THE final grade. Moodle holds activity grades during the term and is
+  //   shown only as a breakdown: the two are never summed or averaged, and an
+  //   empty grade is never turned into zero.
+  // * The Moodle course total is shown, as "Parcial no Moodle", only while
+  //   SIGA has no final grade for the course (never two "final" numbers), and
+  //   never when Moodle has not published it.
+  // * Moodle items without a grade are folded into one "N atividades ainda
+  //   sem nota" line; with no grade anywhere a single quiet line remains.
+  // * Metaturma origins keep their labels and each item appears once.
+  Widget _gradesSection(MoodleGradeSnapshot? grades, SigaCourseResult? siga) {
     final gateway = _workspaceGateway;
-    final muted = Theme.of(context).textTheme.bodySmall?.copyWith(
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
     );
-    final itemsAt = grades.itemsCapturedAt;
+    final strong = theme.textTheme.bodyLarge?.copyWith(
+      fontWeight: FontWeight.w700,
+    );
+    final sigaFinalGrade = siga?.grade != null;
+    final totals = grades?.totals ?? const <MoodleGradeTotal>[];
+    final seen = <int>{};
+    final groups = <Widget>[];
+    for (final total in totals) {
+      final items = [
+        for (final item in grades!.itemsFor(total.moodleCourseId))
+          if (seen.add(item.id)) item,
+      ];
+      final graded = [
+        for (final item in items)
+          if (item.grade != null) item,
+      ];
+      final pending = [
+        for (final item in items)
+          if (item.grade == null) item,
+      ];
+      final totalGrade = sigaFinalGrade ? null : total.grade;
+      if (totalGrade == null && items.isEmpty) continue;
+      Widget row(MoodleGradeItem item) => _GradeItemRow(
+        item: item,
+        onOpen: item.activityId == null || gateway == null
+            ? null
+            : () => _openWorkspace(gateway, focusActivityId: item.activityId),
+      );
+      groups.add(
+        Column(
+          key: Key('course-hub-grade-group-${total.moodleCourseId}'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (totalGrade != null)
+              Text(
+                '${_gradeLabel('Parcial no Moodle', total, totals.length)}: '
+                '$totalGrade',
+                key: Key('course-hub-grade-total-${total.moodleCourseId}'),
+                style: strong,
+              )
+            else
+              Text(
+                _gradeLabel('Atividades no Moodle', total, totals.length),
+                style: theme.textTheme.titleSmall,
+              ),
+            for (final item in graded) row(item),
+            if (pending.isNotEmpty)
+              _PendingGradeItems(
+                key: Key('course-hub-grade-pending-${total.moodleCourseId}'),
+                rows: [for (final item in pending) row(item)],
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      );
+    }
+    final anyGrade =
+        siga != null ||
+        totals.any((total) => total.grade != null) ||
+        (grades?.courses ?? const []).any(
+          (course) => course.items.any(
+            (item) => !item.isCourseTotal && item.grade != null,
+          ),
+        );
+    final itemsAt = grades?.itemsCapturedAt;
+    final sigaDetails = siga == null
+        ? ''
+        : [
+            ?siga.attendanceLabel,
+            if (siga.grade != null) ?siga.statusLabel,
+          ].join(' · ');
     return _Panel(
       key: const Key('course-hub-grades'),
       child: Column(
@@ -1105,37 +1213,48 @@ class _CourseHubPageState extends State<CourseHubPage> {
         children: [
           const _SectionHeading(
             eyebrow: 'Avaliação',
-            title: 'Notas no Moodle',
+            title: 'Notas',
             action: SizedBox.shrink(),
           ),
           const SizedBox(height: 16),
-          for (final total in grades.totals) ...[
+          if (siga != null) ...[
             Text(
-              '${_gradeLabel(total, grades.totals.length)}: '
-              '${total.grade ?? 'Sem nota publicada'}',
-              key: Key('course-hub-grade-total-${total.moodleCourseId}'),
-              style: Theme.of(
-                context,
-              ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
+              'Resultado no SIGA: ${siga.grade ?? siga.statusLabel}',
+              key: const Key('course-hub-grade-siga'),
+              style: strong,
             ),
-            for (final item in grades.itemsFor(total.moodleCourseId))
-              _GradeItemRow(
-                item: item,
-                onOpen: item.activityId == null || gateway == null
-                    ? null
-                    : () => _openWorkspace(
-                        gateway,
-                        focusActivityId: item.activityId,
-                      ),
+            if (sigaDetails.isNotEmpty)
+              Text(
+                sigaDetails,
+                key: const Key('course-hub-grade-siga-details'),
+                style: theme.textTheme.bodyMedium,
               ),
             const SizedBox(height: 12),
           ],
-          Text(
-            'Moodle · atualizada em ${_stamp(grades.capturedAt)}',
-            key: const Key('course-hub-grades-captured'),
-            style: muted,
-          ),
-          if (itemsAt != null && _stamp(itemsAt) != _stamp(grades.capturedAt))
+          if (!anyGrade) ...[
+            Text(
+              'Nenhuma nota publicada ainda',
+              key: const Key('course-hub-grades-empty'),
+              style: muted,
+            ),
+            const SizedBox(height: 12),
+          ] else
+            ...groups,
+          if (siga != null)
+            Text(
+              'SIGA · atualizado em ${_stamp(siga.capturedAt)}',
+              key: const Key('course-hub-grade-siga-captured'),
+              style: muted,
+            ),
+          if (grades != null)
+            Text(
+              'Moodle · atualizada em ${_stamp(grades.capturedAt)}',
+              key: const Key('course-hub-grades-captured'),
+              style: muted,
+            ),
+          if (grades != null &&
+              itemsAt != null &&
+              _stamp(itemsAt) != _stamp(grades.capturedAt))
             Text(
               'Itens do Moodle · atualizados em ${_stamp(itemsAt)}',
               key: const Key('course-hub-grade-items-captured'),
@@ -1146,11 +1265,12 @@ class _CourseHubPageState extends State<CourseHubPage> {
     );
   }
 
-  String _gradeLabel(MoodleGradeTotal total, int count) => count == 1
-      ? 'Nota no Moodle'
+  String _gradeLabel(String label, MoodleGradeTotal total, int count) =>
+      count == 1
+      ? label
       : total.isMetaturma
-      ? 'Nota no Moodle (metaturma)'
-      : 'Nota no Moodle (turma)';
+      ? '$label (metaturma)'
+      : '$label (turma)';
 
   String _stamp(DateTime value) {
     final local = tz.TZDateTime.from(value, _location);
@@ -1472,6 +1592,54 @@ class _MaterialPreview extends StatelessWidget {
       ),
     ],
   );
+}
+
+/// Moodle items without a grade, folded into one expandable line.
+class _PendingGradeItems extends StatefulWidget {
+  const _PendingGradeItems({required this.rows, super.key});
+  final List<Widget> rows;
+  @override
+  State<_PendingGradeItems> createState() => _PendingGradeItemsState();
+}
+
+class _PendingGradeItemsState extends State<_PendingGradeItems> {
+  bool _expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    final count = widget.rows.length;
+    final muted = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _expanded = !_expanded),
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    count == 1
+                        ? '1 atividade ainda sem nota'
+                        : '$count atividades ainda sem nota',
+                    style: muted,
+                  ),
+                ),
+                Icon(
+                  _expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_expanded) ...widget.rows,
+      ],
+    );
+  }
 }
 
 class _GradeItemRow extends StatelessWidget {

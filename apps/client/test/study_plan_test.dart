@@ -100,6 +100,87 @@ void main() {
     expect(load.fromCache, isFalse);
   });
 
+  test('finds the SIGA result of a course in the current plan', () {
+    final snapshot = StudyPlanSnapshot.fromDocument(studyPlanDocument());
+    final result = snapshot.resultFor(code: 'dcc 001', term: '2025-1')!;
+    expect(result.grade, '85,0');
+    expect(result.attendanceLabel, 'Frequência suficiente');
+    expect(result.statusLabel, 'Aprovado');
+    expect(result.capturedAt, DateTime.utc(2026, 12, 1, 15));
+    // "Não cursada" is not a final result and there is no grade.
+    expect(snapshot.resultFor(code: 'DCC002', term: '2026-2'), isNull);
+    expect(snapshot.resultFor(code: 'DCC001', term: '2026-2'), isNull);
+  });
+
+  test('matches SIGA codes that carry a curriculum prefix', () {
+    // Real SIGA plans list "DIG-UNI001" / "PGG-ENG219"; disciplines use "UNI001".
+    final snapshot = StudyPlanSnapshot.fromDocument(
+      studyPlanDocument(
+        plans: [
+          studyPlanJson(
+            semesters: [
+              {
+                'term': '2026-2',
+                'workload': {'min': 60, 'max': null},
+                'globalGrade': null,
+                'activities': [
+                  studyPlanActivityJson(code: 'DIG-UNI001', status: 'APROVADA'),
+                  studyPlanActivityJson(
+                    code: 'PGG-ENG219',
+                    grade: null,
+                    status: 'APROVADA',
+                  ),
+                ],
+              },
+            ],
+          ),
+        ],
+      ),
+    );
+    expect(snapshot.resultFor(code: 'UNI001', term: '2026-2')!.grade, '85,0');
+    expect(snapshot.resultFor(code: 'dig-uni001', term: '2026-2'), isNotNull);
+    expect(
+      snapshot.resultFor(code: 'ENG219', term: '2026-2')!.statusLabel,
+      'Aprovada',
+    );
+    // A different code is never matched just because the prefix is dropped.
+    expect(snapshot.resultFor(code: 'UNI002', term: '2026-2'), isNull);
+  });
+
+  test('a grade without a final status keeps the grade only', () {
+    final snapshot = StudyPlanSnapshot.fromDocument(
+      studyPlanDocument(
+        plans: [
+          studyPlanJson(
+            semesters: [
+              {
+                'term': '2026-2',
+                'workload': {'min': 60, 'max': null},
+                'globalGrade': null,
+                'activities': [
+                  studyPlanActivityJson(
+                    grade: '70,0',
+                    attendance: 'Parcial',
+                    status: 'EM CURSO',
+                  ),
+                ],
+              },
+            ],
+          ),
+        ],
+      ),
+    );
+    final result = snapshot.resultFor(code: 'DCC001', term: '2026-2')!;
+    expect(result.grade, '70,0');
+    expect(result.status, isNull);
+    expect(result.statusLabel, isNull);
+    expect(result.attendanceLabel, 'Frequência Parcial');
+    expect(
+      SigaCourseResult(capturedAt: DateTime.utc(2026)).attendanceLabel,
+      isNull,
+    );
+  });
+
   test('fixture JSON is what the backend writes', () {
     final json = jsonDecode(studyPlanDocument()['planJson']! as String);
     expect((json as Map)['source'], 'siga');
