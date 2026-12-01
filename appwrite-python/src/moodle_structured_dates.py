@@ -805,6 +805,45 @@ class MoodleStructuredDatesClient:
             },
         )
 
+    def activity_updates_since_with_webservice_token(
+        self,
+        *,
+        webservice_token: str,
+        term: str,
+        course_id: int,
+        since: int,
+    ) -> set[int]:
+        """Same change detector through the mobile web service, without the LTPA.
+
+        Live UFMG evidence (2026-12-01): ``core_course_get_updates_since`` is
+        allowed for the ``moodle_mobile_app`` token and returns the same
+        ``instances`` list the AJAX service returns, so syncs no longer need a
+        Shibboleth/SAML Moodle web session for change detection.
+        """
+
+        if type(course_id) is not int or not 1 <= course_id <= 2_147_483_647:
+            raise InvalidMoodleResponse("activity_updates_course_id")
+        if type(since) is not int or since < 0:
+            raise InvalidMoodleResponse("activity_updates_since")
+        value, payload = self._webservice_json(
+            webservice_token,
+            term=term,
+            function="core_course_get_updates_since",
+            args={"courseid": course_id, "since": since},
+        )
+        return timed_stage(
+            "moodle_activity_updates_parse",
+            lambda: _parse_activity_update_data(value),
+            telemetry=self._telemetry,
+            fields={
+                "term": term,
+                "moodle_course_id": course_id,
+                "response_bytes": len(payload),
+                "consumer": "activity_snapshot_change_detection",
+                "credential": "moodle_webservice_token",
+            },
+        )
+
     def fetch_course_activity_bulk(
         self,
         *,
@@ -2554,33 +2593,52 @@ def _parse_activity_updates(payload: bytes) -> set[int]:
                 raw_data = json.loads(raw_data)
             except json.JSONDecodeError:
                 raise ValueError("activity_updates_inner_json") from None
-        if not isinstance(raw_data, dict):
-            raise ValueError("activity_updates_data")
-        if "instances" not in raw_data:
-            raise ValueError("activity_updates_instances")
-        raw_instances = raw_data["instances"]
-        if not isinstance(raw_instances, list) or len(raw_instances) > 500:
-            raise ValueError("activity_updates_instances")
-        changed: set[int] = set()
-        for raw_instance in raw_instances:
-            if not isinstance(raw_instance, dict):
-                raise ValueError("activity_updates_instance")
-            raw_id = raw_instance.get("id")
-            if type(raw_id) is not int or not 1 <= raw_id <= 2_147_483_647:
-                raise ValueError("activity_updates_instance_id")
-            updates = raw_instance.get("updates", [])
-            if not isinstance(updates, list) or len(updates) > 100:
-                raise ValueError("activity_updates_list")
-            if updates:
-                changed.add(raw_id)
-        return changed
+        return _changed_instances(raw_data)
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-        reason = (
-            str(error)
-            if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
-            else "activity_updates_shape"
-        )
-        raise InvalidMoodleResponse(reason) from None
+        raise _activity_updates_error(error) from None
+
+
+def _parse_activity_update_data(raw_data: object) -> set[int]:
+    """Parse ``core_course_get_updates_since`` from the REST web service."""
+
+    try:
+        return _changed_instances(raw_data)
+    except (KeyError, TypeError, ValueError) as error:
+        raise _activity_updates_error(error) from None
+
+
+def _activity_updates_error(error: Exception) -> InvalidMoodleResponse:
+    reason = (
+        str(error)
+        if error.args and re.fullmatch(r"[a-z_]{1,64}", str(error))
+        else "activity_updates_shape"
+    )
+    return InvalidMoodleResponse(reason)
+
+
+def _changed_instances(raw_data: object) -> set[int]:
+    """Return changed course-module ids from one updates-since payload."""
+
+    if not isinstance(raw_data, dict):
+        raise ValueError("activity_updates_data")
+    if "instances" not in raw_data:
+        raise ValueError("activity_updates_instances")
+    raw_instances = raw_data["instances"]
+    if not isinstance(raw_instances, list) or len(raw_instances) > 500:
+        raise ValueError("activity_updates_instances")
+    changed: set[int] = set()
+    for raw_instance in raw_instances:
+        if not isinstance(raw_instance, dict):
+            raise ValueError("activity_updates_instance")
+        raw_id = raw_instance.get("id")
+        if type(raw_id) is not int or not 1 <= raw_id <= 2_147_483_647:
+            raise ValueError("activity_updates_instance_id")
+        updates = raw_instance.get("updates", [])
+        if not isinstance(updates, list) or len(updates) > 100:
+            raise ValueError("activity_updates_list")
+        if updates:
+            changed.add(raw_id)
+    return changed
 
 
 def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, dict[str, object]]:

@@ -4899,3 +4899,57 @@ def test_client_rejects_conflicting_duplicate_events_across_batches() -> None:
         )
 
     assert caught.value.reason == "calendar_event_conflict"
+
+
+def test_activity_updates_since_with_webservice_token_uses_rest_without_the_ltpa() -> None:
+    class Client(MoodleStructuredDatesClient):
+        def _connect(self, token, term):  # pragma: no cover - must not be reached
+            raise AssertionError("no Shibboleth/SAML Moodle session for change detection")
+
+        def _open(self, request):
+            assert request.full_url == "https://virtual.ufmg.br/20262/webservice/rest/server.php"
+            assert b"wsfunction=core_course_get_updates_since" in request.data
+            assert b"courseid=3701" in request.data and b"since=123" in request.data
+            body = {
+                "instances": [
+                    {"contextlevel": "module", "id": 701, "updates": [{"name": "configuration"}]},
+                    {"contextlevel": "module", "id": 702, "updates": []},
+                ],
+                "warnings": [],
+            }
+            return json.dumps(body).encode(), request.full_url, "application/json"
+
+    client = Client()
+    assert client.activity_updates_since_with_webservice_token(
+        webservice_token="b" * 16, term="2026-2", course_id=3701, since=123
+    ) == {701}
+    for course_id, since, reason in [
+        (0, 1, "activity_updates_course_id"),
+        (1, -1, "activity_updates_since"),
+    ]:
+        with pytest.raises(InvalidMoodleResponse) as caught:
+            client.activity_updates_since_with_webservice_token(
+                webservice_token="b" * 16, term="2026-2", course_id=course_id, since=since
+            )
+        assert caught.value.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ({"warnings": []}, "activity_updates_instances"),
+        ([], "activity_updates_data"),
+        ({"instances": [{"id": "x"}]}, "activity_updates_instance_id"),
+        ({"instances": [{"id": 1, "updates": None}]}, "activity_updates_list"),
+    ],
+)
+def test_rest_activity_updates_reject_malformed_payloads(body, reason) -> None:
+    class Client(MoodleStructuredDatesClient):
+        def _open(self, request):
+            return json.dumps(body).encode(), request.full_url, "application/json"
+
+    with pytest.raises(InvalidMoodleResponse) as caught:
+        Client().activity_updates_since_with_webservice_token(
+            webservice_token="b" * 16, term="2026-2", course_id=1, since=1
+        )
+    assert caught.value.reason == reason

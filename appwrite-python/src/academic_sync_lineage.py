@@ -119,7 +119,7 @@ MOODLE_MATERIAL_CATALOG: Final = {
 MOODLE_ACTIVITY_SNAPSHOT: Final = {
     "endpoints": [
         "POST https://virtual.ufmg.br/{term_path}/lib/ajax/service.php (core_courseformat_get_state)",
-        "POST https://virtual.ufmg.br/{term_path}/lib/ajax/service.php (core_course_get_updates_since)",
+        "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (core_course_get_updates_since; mobile token, LTPA AJAX only without a token)",
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (core_course_get_contents)",
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (mod_assign_get_assignments, conditional)",
         "POST https://virtual.ufmg.br/{term_path}/webservice/rest/server.php (mod_quiz_get_quizzes_by_courses, conditional)",
