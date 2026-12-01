@@ -9,6 +9,7 @@ import 'package:frequencia_ufmg/features/ufmg/academic_sync_host.dart';
 import 'package:frequencia_ufmg/features/ufmg/ufmg_connection_page.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:frequencia_ufmg/data/material_preparation_failure_cache.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:frequencia_ufmg/data/first_checkpoint.dart';
 import 'package:frequencia_ufmg/features/courses/course_hub_page.dart';
@@ -3313,6 +3314,78 @@ void main() {
       expect(find.text('Avisos'), findsOneWidget);
       expect(find.byKey(const Key('pending-center-list')), findsOneWidget);
       expect(find.byKey(const Key('nav-general-calendar')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Avisos lists failed files per discipline and retries them in place',
+    (tester) async {
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'Programação Orientada a Objetos',
+        nickname: 'POO',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      MaterialPreparationFailureRecord record(String id, String code) {
+        final parts = id.split('/');
+        return MaterialPreparationFailureRecord(
+          materialId: id,
+          materialName: 'Material ${parts[2]}',
+          term: parts[0],
+          moodleCourseId: parts[1],
+          sourceId: parts[2],
+          courseCode: code,
+          code: 'unavailable',
+          at: '2026-09-27T10:00:00.000Z',
+        );
+      }
+
+      await MaterialPreparationFailureCache().recordAll('user-1', [
+        record('2026-2/3701/102', 'DCC203'),
+        record('2026-2/9100/400', 'ELE999'),
+      ]);
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CoursePage(
+            repository: _FakeCourseRepository(courses: [course]),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository({course.id: []}),
+            user: user,
+            logger: _RecordingAppLogger(),
+            onSignOut: () async {},
+            ufmgSessionGateway: _UFMGGateway(),
+            now: () => now,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pending-center-open')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('pending-center-files-course-1')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('pending-center-files-retry-course-1')),
+      );
+      await tester.pumpAndSettle();
+      // Scoped materials of the same discipline, retried there.
+      expect(find.text('Materiais do Moodle'), findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pending-center-files-other')));
+      await tester.pumpAndSettle();
+      expect(find.text('Seus materiais'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Arquivos'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

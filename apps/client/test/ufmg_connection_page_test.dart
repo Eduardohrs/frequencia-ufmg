@@ -3397,7 +3397,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('"Cronograma.pdf" não está mais disponível no Moodle.'),
+      find.text('"Cronograma.pdf" não está mais no Moodle.'),
       findsOneWidget,
     );
   });
@@ -3811,10 +3811,7 @@ void main() {
       ..materialFiles = [];
     await tester.tap(find.byKey(const Key('moodle-material-open-102')));
     await tester.pumpAndSettle();
-    expect(
-      find.text('"Cronograma" não está mais disponível no Moodle.'),
-      findsOneWidget,
-    );
+    expect(find.text('"Cronograma" não está mais no Moodle.'), findsOneWidget);
     gateway.materialFilesError = StateError('unexpected');
     await tester.pump(const Duration(seconds: 5));
     await tester.tap(find.byKey(const Key('moodle-material-open-102')));
@@ -4240,7 +4237,7 @@ void main() {
       expect(find.text('2 arquivos voltaram para a fila.'), findsOneWidget);
       expect(logger.actions, contains('moodle_material_retry_all'));
       // The file removed from Moodle stays listed, without a retry.
-      expect(find.text('Não está mais disponível no Moodle'), findsOneWidget);
+      expect(find.text('Não está mais no Moodle'), findsOneWidget);
       expect(
         find.byKey(
           const Key('material-download-retry-2026-2/4953/201/Antigo.pdf'),

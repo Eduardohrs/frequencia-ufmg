@@ -130,10 +130,21 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   List<CachedMaterialFile> get _visibleFiles => widget.isMaterialScope
       ? _cachedMaterials.where((file) => _ownsScopedFile(file.id)).toList()
       : _cachedMaterials;
-  List<MaterialDownloadProgress> get _visibleDownloads {
-    final all = <MaterialDownloadProgress>[
-      ..._materialDownloadProgress,
-      for (final failure in _preparationFailures)
+
+  /// A preparation failure belongs to this scope by its Moodle prefix or, when
+  /// the scope was never saved (offline, other screen), by code and term.
+  bool _ownsPreparationFailure(MaterialPreparationFailureRecord failure) =>
+      _ownsScopedFile(failure.materialId) ||
+      (failure.courseCode.toUpperCase() ==
+              widget.materialCourseCode?.toUpperCase() &&
+          failure.term == widget.materialCourseTerm);
+
+  List<MaterialDownloadProgress> get _visibleDownloads => [
+    ..._materialDownloadProgress.where(
+      (file) => !widget.isMaterialScope || _ownsScopedFile(file.id),
+    ),
+    for (final failure in _preparationFailures)
+      if (!widget.isMaterialScope || _ownsPreparationFailure(failure))
         MaterialDownloadProgress(
           id: failure.materialId,
           name: failure.materialName,
@@ -143,11 +154,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           failureCode: failure.code.isEmpty ? 'prepare_failed' : failure.code,
           stage: 'prepare',
         ),
-    ];
-    return widget.isMaterialScope
-        ? all.where((file) => _ownsScopedFile(file.id)).toList()
-        : all;
-  }
+  ];
 
   Future<void> _readMaterialScope() async {
     if (!widget.isMaterialScope || widget.userId == null) return;
@@ -463,7 +470,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         FailureReason.network =>
           'Sem conexão com a UFMG para baixar "$name". '
               'Tente novamente quando estiver online.',
-        FailureReason.absent => '"$name" não está mais disponível no Moodle.',
+        FailureReason.absent => '"$name" não está mais no Moodle.',
         FailureReason.other =>
           'Não foi possível preparar "$name" para download.',
       };

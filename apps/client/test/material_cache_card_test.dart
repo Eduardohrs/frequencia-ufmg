@@ -99,7 +99,7 @@ void main() {
     expect(find.text('Falhou: sem conexão com a UFMG'), findsOneWidget);
     expect(find.text('Falhou: conexão interrompida'), findsOneWidget);
     expect(find.text('Falhou: reconecte a conta UFMG'), findsNWidgets(2));
-    expect(find.text('Não está mais disponível no Moodle'), findsOneWidget);
+    expect(find.text('Não está mais no Moodle'), findsOneWidget);
     expect(find.text('Falhou: motivo indisponível'), findsOneWidget);
     // Expected absence: dismiss only, no retry that cannot succeed.
     expect(

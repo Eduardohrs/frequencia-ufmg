@@ -143,7 +143,7 @@ String _failureLabel(String code) => switch (code) {
   _ when failureReasonForCode(code) == FailureReason.authentication =>
     'Falhou: reconecte a conta UFMG',
   _ when failureReasonForCode(code) == FailureReason.absent =>
-    'Não está mais disponível no Moodle',
+    'Não está mais no Moodle',
   'body_too_large' || 'declared_too_large' => 'Falhou: arquivo acima do limite',
   'directory_failure' => 'Falhou: armazenamento indisponível',
   'foreground_failure' => 'Falhou: execução em segundo plano bloqueada',
