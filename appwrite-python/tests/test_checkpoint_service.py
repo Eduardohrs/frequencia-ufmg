@@ -57,6 +57,7 @@ def test_uses_canonical_classification_and_keeps_other_session_fields():
         ({"first_ping": "fora"}, "existing_attendance"),
         ({"calendar_status": "cancelled"}, "session_without_roll_call"),
         ({"calendar_status": "no_call"}, "session_without_roll_call"),
+        ({"calendar_status": "makeup"}, "session_without_roll_call"),
         ({"call_count": 1}, "session_changed"),
         ({"starts_at": "2026-10-08T22:01:00Z"}, "session_changed"),
     ],

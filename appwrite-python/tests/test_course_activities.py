@@ -22,13 +22,20 @@ def activities():
     )
     client = SimpleNamespace(
         list_activities=lambda *args, **kwargs: [entry],
-        fetch_activity=lambda *args, **kwargs: {
-            "description": "Read this",
-            "submission_state": "not_submitted",
-            "attachments": [],
+        fetch_course_activity_bulk=lambda **kwargs: {
+            "20": {
+                "description": "Read this",
+                "dates_text": "",
+                "has_due_date": False,
+                "submission_state": "not_submitted",
+                "submission_text": "",
+                "attachments": [],
+            }
         },
     )
-    valid = SimpleNamespace(term="2026-2", private_token="p" * 32)
+    valid = SimpleNamespace(
+        term="2026-2", webservice_token="w" * 32, private_token="p" * 32
+    )
     tokens = SimpleNamespace(load=lambda *args, **kwargs: valid)
     capabilities = SimpleNamespace(probe=lambda *args, **kwargs: None)
     logs = []
@@ -130,7 +137,7 @@ def test_adaptive_capture_reuses_complete_copy_and_can_force_or_heal_missing_cop
     counts = {"index": 0, "detail": 0}
     saved = {}
     old_index = client.list_activities
-    old_detail = client.fetch_activity
+    old_detail = client.fetch_course_activity_bulk
 
     def index(*a, **k):
         counts["index"] += 1
@@ -141,7 +148,7 @@ def test_adaptive_capture_reuses_complete_copy_and_can_force_or_heal_missing_cop
         return old_detail(*a, **k)
 
     client.list_activities = index
-    client.fetch_activity = detail
+    client.fetch_course_activity_bulk = detail
 
     class Snapshots:
         def load(self, key):

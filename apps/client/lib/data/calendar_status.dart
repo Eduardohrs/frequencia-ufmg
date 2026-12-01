@@ -16,7 +16,5 @@ enum SessionCalendarStatus {
 }
 
 extension SessionCalendarStatusAttendance on SessionCalendarStatus {
-  bool get requiresAttendance =>
-      this == SessionCalendarStatus.scheduled ||
-      this == SessionCalendarStatus.makeup;
+  bool get requiresAttendance => this == SessionCalendarStatus.scheduled;
 }

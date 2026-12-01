@@ -101,6 +101,7 @@ def parse_teaching_plan_html(markup: str) -> dict[str, object]:
         raise TeachingPlanParseError("identity_values", rows=rows)
 
     assessments: list[dict[str, object]] = []
+    undated_assessments: list[dict[str, object]] = []
     undated_assessment_total = 0
     criteria: list[dict[str, str]] = []
     schedule: list[dict[str, object]] = []
@@ -152,11 +153,24 @@ def parse_teaching_plan_html(markup: str) -> dict[str, object]:
 
         if not assessments:
             labeled_assessments, labeled_undated = _parse_labeled_assessments(rows)
-            if labeled_assessments:
+            if labeled_assessments or labeled_undated:
                 assessments = labeled_assessments
-                undated_assessment_total = labeled_undated
+                undated_assessments = labeled_undated
+                undated_assessment_total = len(labeled_undated)
             else:
-                undated_assessment_total += labeled_undated
+                undated_assessment_total += len(labeled_undated)
+
+        # The Diário often leaves an evaluation without its own date while
+        # listing that date in the schedule (for example AV3 / "Prova 3").
+        # Link only unambiguous numbered matches; this supplies the date that
+        # the app needs without guessing from an unrelated calendar event.
+        unclassified_undated_total = max(
+            0, undated_assessment_total - len(undated_assessments)
+        )
+        assessments, undated_assessments = _link_scheduled_assessments(
+            assessments, undated_assessments, schedule
+        )
+        undated_assessment_total = unclassified_undated_total + len(undated_assessments)
     except ValueError:
         raise TeachingPlanParseError(
             "section_values",
@@ -258,29 +272,36 @@ def _labeled_assessments(rows: list[list[str]]) -> list[dict[str, object]]:
 
 def _parse_labeled_assessments(
     rows: list[list[str]],
-) -> tuple[list[dict[str, object]], int]:
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     labels = ("cod avl", "cod", "tipo", "nome", "data/hora", "local", "valor", "peso")
     assessments: list[dict[str, object]] = []
-    undated_total = 0
+    undated: list[dict[str, object]] = []
     pending: dict[str, str] = {}
     for row in rows:
         values = _row_labeled_values(row, labels)
         if "cod avl" in values or "cod" in values:
             if pending:
-                _assessment_from_labels(pending)
-                undated_total += 1
+                assessment = _assessment_from_labels(pending)
+                if assessment is not None:
+                    undated.append(assessment)
             pending = {"code": values.pop("cod avl", values.pop("cod", ""))}
         if pending:
             pending.update(values)
-            if {"code", "tipo", "nome", "data/hora", "valor", "peso"} <= set(pending):
+            if {"code", "tipo", "nome", "valor", "peso"} <= set(pending):
                 assessment = _assessment_from_labels(pending)
-                assert assessment is not None
-                assessments.append(assessment)
+                if assessment is None:
+                    raise ValueError("invalid teaching plan")
+                if assessment.get("scheduled_at") is None:
+                    undated.append(assessment)
+                else:
+                    assessments.append(assessment)
                 pending = {}
     if pending:
-        _assessment_from_labels(pending)
-        undated_total += 1
-    return assessments, undated_total
+        assessment = _assessment_from_labels(pending)
+        if assessment is None:
+            raise ValueError("invalid teaching plan")
+        undated.append(assessment)
+    return assessments, undated
 
 
 def _row_labeled_values(row: list[str], labels: tuple[str, ...]) -> dict[str, str]:
@@ -308,10 +329,19 @@ def _row_labeled_values(row: list[str], labels: tuple[str, ...]) -> dict[str, st
 
 def _assessment_from_labels(values: dict[str, str]) -> dict[str, object] | None:
     try:
+        required = ("code", "tipo", "nome", "valor", "peso")
+        if not all(values.get(key) for key in required):
+            raise ValueError("invalid teaching plan")
         if not values.get("data/hora"):
-            for key in ("code", "tipo", "nome", "valor", "peso"):
-                _required(values[key])
-            return None
+            return {
+                "code": _required(values["code"]),
+                "kind": _required(values["tipo"]),
+                "title": _required(values["nome"]),
+                "scheduled_at": None,
+                "location": _optional(values.get("local", "")),
+                "value": _decimal(values["valor"]),
+                "weight": _decimal(values["peso"]),
+            }
         return _assessment(
             [
                 values["code"],
@@ -327,6 +357,36 @@ def _assessment_from_labels(values: dict[str, str]) -> dict[str, object] | None:
         raise ValueError("invalid teaching plan") from None
 
 
+def _link_scheduled_assessments(
+    assessments: list[dict[str, object]],
+    undated: list[dict[str, object]],
+    schedule: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    result = list(assessments)
+    remaining = list(undated)
+    for row in schedule:
+        if row.get("event_type") != "assessment":
+            continue
+        match = re.search(r"\bprova\s*(\d+)\b", str(row.get("subject", "")), re.IGNORECASE)
+        if match is None:
+            continue
+        code = f"AV{match.group(1)}"
+        candidates = [
+            item
+            for item in remaining
+            if str(item.get("code", "")).casefold() == code.casefold()
+        ]
+        if len(candidates) != 1:
+            continue
+        item = candidates[0]
+        remaining.remove(item)
+        result.append({
+            **item,
+            "scheduled_at": f"{row['date']}T{row['starts_at']}:00-03:00",
+        })
+    return result, remaining
+
+
 def _schedule_entry(row: list[str]) -> dict[str, object]:
     sequence = int(row[0])
     lessons = int(row[3])
@@ -336,7 +396,16 @@ def _schedule_entry(row: list[str]) -> dict[str, object]:
     if not 1 <= sequence <= 1_000 or not 1 <= lessons <= 8 or times is None:
         raise ValueError("invalid teaching plan")
     day = datetime.strptime(row[1], "%d/%m/%Y").date().isoformat()
-    return {
+    subject = _required(row[6])
+    normalized_subject = _normalized(subject)
+    event_type = None
+    if "sem atividade em sala" in normalized_subject or "sem aula" in normalized_subject:
+        event_type = "no_class"
+    elif re.search(r"\b(prova|exame|avaliacao)\b", normalized_subject):
+        event_type = "assessment"
+    elif "conteudo disponibilizado online" in normalized_subject:
+        event_type = "online_content"
+    result = {
         "sequence": sequence,
         "occurrence_key": f"{day}T{times[1]}-{times[2]}",
         "date": day,
@@ -345,8 +414,11 @@ def _schedule_entry(row: list[str]) -> dict[str, object]:
         "starts_at": times[1],
         "ends_at": times[2],
         "kind": _required(row[5]),
-        "subject": _required(row[6]),
+        "subject": subject,
     }
+    if event_type is not None:
+        result["event_type"] = event_type
+    return result
 
 
 def _decimal(value: str) -> str:

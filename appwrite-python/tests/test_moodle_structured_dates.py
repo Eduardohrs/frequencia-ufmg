@@ -1952,7 +1952,7 @@ def test_activity_module_bulk_rejects_additional_shapes(payload: object, reason:
     assert caught.value.reason == reason
 
 
-def test_activity_module_bulk_skips_non_file_contents_without_marking_files_complete() -> None:
+def test_activity_module_bulk_treats_non_file_contents_as_an_empty_file_list() -> None:
     payload = {
         "courses": [
             {
@@ -1968,7 +1968,22 @@ def test_activity_module_bulk_skips_non_file_contents_without_marking_files_comp
     }
     result = _parse_activity_module_bulk(json.dumps(payload).encode(), root="/20262", kind="assign")
     assert result["703"]["attachments"] == []
-    assert result["703"]["_bulk_attachments_present"] is False
+    assert result["703"]["_bulk_attachments_present"] is True
+
+
+def test_activity_module_bulk_accepts_omitted_optional_empty_fields() -> None:
+    payload = {
+        "courses": [
+            {"assignments": [{"cmid": 704, "name": "Sem descrição nem arquivos"}]}
+        ]
+    }
+
+    result = _parse_activity_module_bulk(json.dumps(payload).encode(), root="/20262", kind="assign")
+
+    assert result["704"]["description"] == ""
+    assert result["704"]["attachments"] == []
+    assert result["704"]["_bulk_description_present"] is True
+    assert result["704"]["_bulk_attachments_present"] is True
 
 
 @pytest.mark.parametrize(

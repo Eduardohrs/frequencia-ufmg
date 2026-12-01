@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from diario_teaching_plan import TeachingPlanParseError, parse_teaching_plan_html
-from moodle_activities import InvalidActivityPage, parse_activity_page, plain_activity_text
+from moodle_activities import plain_activity_text
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired
 
@@ -38,7 +38,6 @@ MOODLE_ORIGIN = "https://virtual.ufmg.br"
 # sync request, and every key includes the session-token digest and term, so a
 # cached entry can never leak across users, sessions or terms.
 MAX_DISCOVERY_CACHE_ENTRIES = 4_096
-MAX_ACTIVITY_PAGE_CACHE = 500
 _SESSKEY = re.compile(rb'"sesskey"\s*:\s*"([A-Za-z0-9_-]{8,128})"')
 _MOBILE_TOKEN = re.compile(r"[A-Za-z0-9]{16,256}")
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
@@ -174,7 +173,6 @@ class MoodleStructuredDatesClient:
         self._discovery_lock = Lock()
         self._enrolled_cache: dict[tuple[bytes, str], list[dict[str, object]]] = {}
         self._state_cache: dict[tuple[bytes, str, int], dict[str, list[dict[str, object]]]] = {}
-        self._activity_page_cache: dict[tuple[bytes, str, int, str], dict[str, object]] = {}
 
     @property
     def connection_count(self) -> int:
@@ -465,7 +463,6 @@ class MoodleStructuredDatesClient:
         with self._discovery_lock:
             self._enrolled_cache.clear()
             self._state_cache.clear()
-            self._activity_page_cache.clear()
 
     def list_activities(
         self, token: str, *, term: str, course_id: int, course_code: str | None = None
@@ -552,11 +549,9 @@ class MoodleStructuredDatesClient:
     ) -> dict[str, dict[str, object]]:
         """Read all visible assignment/quiz details in one Moodle request.
 
-        ``core_course_get_contents`` already returns every visible module,
-        descriptions, activity dates and module files.  The old implementation
-        requested one HTML page per assignment; this method keeps the same
-        persisted shape while replacing that N+1 network pattern with one
-        course-level REST call.
+        ``core_course_get_contents`` returns visible modules, descriptions,
+        activity dates and module files. The normalized result is reused by
+        the app's activity snapshot without fetching individual activity pages.
         """
 
         _validate_mobile_tokens(webservice_token, private_token, course_id)
@@ -609,8 +604,8 @@ class MoodleStructuredDatesClient:
         ``core_course_get_contents`` is a useful index, but UFMG's response
         omits the description/attachment fields for some modules.  Moodle's
         type-specific mobile functions expose those fields in one course
-        response, avoiding one HTML request per activity.  If the installation
-        does not expose a function, callers retain the existing HTML fallback.
+        response. If the endpoint is unavailable or malformed, the course
+        snapshot fails and the previously stored snapshot is preserved.
         """
 
         _validate_mobile_tokens(webservice_token, private_token, course_id)
@@ -674,9 +669,9 @@ class MoodleStructuredDatesClient:
         normal student account.  ``mod_assign_get_submission_status`` is the
         official student-facing endpoint.  Moodle accepts one assignment id
         per call, so we issue those bounded calls concurrently and keep the
-        result shape compatible with the former bulk helper.  Failed individual
-        calls are exposed in an internal metadata key; successful assignments
-        can still skip HTML while only failed ones use the existing fallback.
+        result shape compatible with the former bulk helper. Failed individual
+        calls are exposed in an internal metadata key and remain visible as
+        unavailable submission state; no HTML request is attempted.
         """
 
         _validate_mobile_service_token(webservice_token)
@@ -766,84 +761,6 @@ class MoodleStructuredDatesClient:
             },
         )
         return statuses
-
-    def fetch_activity(
-        self, token: str, *, term: str, source_id: int, kind: str
-    ) -> dict[str, object]:
-        if (
-            type(source_id) is not int
-            or not 1 <= source_id <= 2_147_483_647
-            or kind not in {"assign", "quiz"}
-        ):
-            raise InvalidMoodleResponse("activity_source_id")
-        _validate_token(token)
-        digest = _token_digest(token)
-        page_key = (digest, term, source_id, kind)
-        with self._discovery_lock:
-            cached_page = self._activity_page_cache.get(page_key)
-        if cached_page is not None:
-            # The same activity can be indexed by both the canonical course and a
-            # metaturma; one bounded HTML page per (term, source_id, kind) is enough.
-            _emit(
-                self._telemetry,
-                "moodle_activity_page_cache",
-                {"term": term, "source_id": source_id, "kind": kind, "outcome": "hit"},
-            )
-            return dict(cached_page)
-        root, _, _ = self._connect(token, term)
-        path = f"{root}/mod/{kind}/view.php"
-        payload, final_url, content_type = self._open(
-            Request(f"{MOODLE_ORIGIN}{path}?id={source_id}", headers={"Accept": "text/html"})
-        )
-        parsed = urlsplit(final_url)
-        if parsed.hostname == "sistemas.ufmg.br" or "/login/" in parsed.path:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
-        if (
-            parsed.scheme != "https"
-            or parsed.netloc != "virtual.ufmg.br"
-            or parsed.path != path
-            or parse_qs(parsed.query).get("id") != [str(source_id)]
-            or content_type != "text/html"
-        ):
-            raise InvalidMoodleResponse("activity_page_endpoint")
-        try:
-            detail = parse_activity_page(payload, term=term, kind=kind)
-        except InvalidActivityPage as error:
-            raise InvalidMoodleResponse(
-                error.reason,
-                details={"response_status": 200, "response_bytes": len(payload)},
-            ) from None
-        # Keep response-quality evidence with the in-memory detail only.  The
-        # snapshot service strips these private fields before persistence, but
-        # can use them to distinguish a valid page with no optional content
-        # from a failed or incomplete HTML fallback.
-        description = detail.get("description")
-        attachments = detail.get("attachments")
-        description_chars = len(description.strip()) if isinstance(description, str) else 0
-        attachment_count = len(attachments) if isinstance(attachments, list) else 0
-        empty_fields = []
-        if description_chars == 0:
-            empty_fields.append("description")
-        if attachment_count == 0:
-            empty_fields.append("attachments")
-        detail = {
-            **detail,
-            "_html_response_status": 200,
-            "_html_response_bytes": len(payload),
-            "_html_description_chars": description_chars,
-            "_html_attachment_count": attachment_count,
-            "_html_empty_fields": empty_fields,
-        }
-        with self._discovery_lock:
-            if len(self._activity_page_cache) < MAX_ACTIVITY_PAGE_CACHE:
-                # Store a copy: the caller owns the returned dict and may mutate it.
-                self._activity_page_cache[page_key] = dict(detail)
-        _emit(
-            self._telemetry,
-            "moodle_activity_page_cache",
-            {"term": term, "source_id": source_id, "kind": kind, "outcome": "miss"},
-        )
-        return detail
 
     def authorize_mobile_download(
         self,
@@ -1835,10 +1752,9 @@ def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, d
                 candidate: dict[str, object] = {
                     "description": plain_activity_text(module.get("description")),
                     # Moodle's course-wide export may omit fields that the
-                    # activity page still exposes.  Keep these provenance
-                    # flags internal so the caller can decide when to use the
-                    # precise HTML fallback without persisting them in the
-                    # user-facing snapshot.
+                    # module endpoint may expose more completely. Keep the
+                    # provenance flags internal so the caller can detect an
+                    # incomplete structured response without persisting them.
                     "_bulk_description_present": "description" in module,
                     "_bulk_attachments_present": "contents" in module,
                     "dates_text": dates["text"],
@@ -1847,8 +1763,7 @@ def _parse_course_activity_contents(payload: bytes, *, root: str) -> dict[str, d
                     "submission_text": "",
                     # The course-wide service has no student-specific
                     # submission status.  The snapshot stage enriches this
-                    # with Moodle's student-facing status endpoint before it
-                    # decides whether an HTML fallback is necessary.
+                    # with Moodle's student-facing status endpoint.
                     "_bulk_submission_complete": False,
                     "attachments": attachments,
                 }
@@ -2085,17 +2000,29 @@ def _module_activity_description(raw: dict[str, object], *, kind: str) -> str:
 
 
 def _module_description_present(raw: dict[str, object], *, kind: str) -> bool:
+    # A successful module endpoint response is authoritative. Moodle omits
+    # optional text fields when they are empty; omission is an empty value,
+    # not a reason to fetch the activity's HTML page.
     keys = ("intro", "activity") if kind == "assign" else ("intro",)
-    return all(key in raw for key in keys)
+    return all(
+        key not in raw or raw[key] is None or isinstance(raw[key], str)
+        for key in keys
+    )
 
 
 def _module_attachments_present(raw: dict[str, object], *, kind: str) -> bool:
-    if kind == "assign":
-        return "introattachments" in raw and "activityattachments" in raw
-    # The quiz mobile endpoint does not consistently expose file lists.  Keep
-    # the HTML fallback when the installation omits them rather than silently
-    # losing offline attachments.
-    return "introattachments" in raw or "introfiles" in raw or "contents" in raw
+    # The normalizer merges every attachment collection Moodle returned.
+    # If the endpoint omits these optional arrays, the activity has no files
+    # in this snapshot; HTML scraping is not used as a second source.
+    keys = ("introattachments", "activityattachments") if kind == "assign" else (
+        "introattachments",
+        "introfiles",
+        "contents",
+    )
+    return all(
+        key not in raw or (isinstance(raw[key], list) and len(raw[key]) <= 100)
+        for key in keys
+    )
 
 
 def _module_activity_attachments(raw: dict[str, object], *, root: str) -> list[dict[str, str]]:
