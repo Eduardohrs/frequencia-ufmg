@@ -115,4 +115,51 @@ void main() {
     );
     expect(retried, ['upstream_403']);
   });
+
+  testWidgets('offers one "Tentar todos" for two or more retryable failures', (
+    tester,
+  ) async {
+    MaterialDownloadProgress failure(String id, String code) =>
+        MaterialDownloadProgress(
+          id: id,
+          name: '$id.pdf',
+          state: MaterialDownloadState.failed,
+          downloaded: 0,
+          total: 0,
+          failureCode: code,
+        );
+    var retriedAll = 0;
+    Future<void> pump(List<MaterialDownloadProgress> downloads) =>
+        tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MaterialCacheCard(
+                files: const [],
+                downloads: downloads,
+                onOpen: (_) {},
+                onRemove: (_) {},
+                onRetry: (_) {},
+                onRetryAll: () => retriedAll++,
+                onDismiss: (_) {},
+                onClear: () {},
+              ),
+            ),
+          ),
+        );
+
+    await pump([
+      failure('a', 'credentialsUnavailable'),
+      failure('b', 'timeout'),
+      failure('gone', 'upstream_404'),
+    ]);
+    // No credential offline reads as the connection, not an unknown cause.
+    expect(find.text('Falhou: sem conexão com a UFMG'), findsOneWidget);
+    // A file no longer in Moodle is not counted: retrying cannot help.
+    expect(find.text('Tentar todos (2)'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('material-download-retry-all')));
+    expect(retriedAll, 1);
+
+    await pump([failure('a', 'unavailable'), failure('gone', 'upstream_404')]);
+    expect(find.byKey(const Key('material-download-retry-all')), findsNothing);
+  });
 }

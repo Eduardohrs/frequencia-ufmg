@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import '../observability/audited_operation.dart';
 
+import 'material_batch_report.dart';
 import 'material_file_cache.dart';
 
 typedef PlatformMethodInvoker =
@@ -11,7 +12,8 @@ final class AndroidMaterialFileCache
     implements
         MaterialFileCache,
         BackgroundMaterialDownloadQueue,
-        BackgroundMaterialPreparation {
+        BackgroundMaterialPreparation,
+        BackgroundMaterialBatchReporter {
   AndroidMaterialFileCache({
     required MaterialFileCache delegate,
     required String namespace,
@@ -52,6 +54,18 @@ final class AndroidMaterialFileCache
       await _invokeMethod<void>('endPreparation', arguments);
     }
   }
+
+  @override
+  Future<void> reportBatch(MaterialBatchReport report) =>
+      _invokeMethod<void>('reportBatch', <String, Object>{
+        'namespace': _namespace,
+        'batch_id': report.batchId,
+        'label': report.label,
+        'course_id': report.courseId ?? '',
+        'failed_count': report.failedCount,
+        'failure_reason': report.failureReason?.name ?? '',
+        'file_ids': report.fileIds,
+      });
 
   @override
   bool get isAvailable => _delegate.isAvailable;

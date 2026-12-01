@@ -55,6 +55,7 @@ PythonMoodleDate _date() => PythonMoodleDate(
 void main() {
   setUpAll(tz_data.initializeTimeZones);
   _materialTests();
+  _attendanceGroupTests();
   _inboxTests();
 
   testWidgets('routes pending attendance and an upcoming activity', (
@@ -897,6 +898,7 @@ void _materialTests() {
       find.byKey(const Key('pending-center-files-retry-other')),
       findsNothing,
     );
+    expect(find.text('Tentar todos (2)'), findsOneWidget);
     await tester.tap(
       find.byKey(const Key('pending-center-files-retry-course-1')),
     );
@@ -958,6 +960,7 @@ void _materialTests() {
       find.text('1 arquivo não baixado · Tente novamente.'),
       findsOneWidget,
     );
+    expect(find.text('Tentar novamente'), findsNothing);
     // Without a materials route there is no retry or navigation.
     expect(
       find.byKey(const Key('pending-center-files-retry-course-1')),
@@ -1130,5 +1133,167 @@ void _inboxTests() {
     pending.complete(null);
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+}
+
+void _attendanceGroupTests() {
+  CourseRecord course(int index) => CourseRecord(
+    id: 'course-$index',
+    code: 'DCC$index',
+    name: 'Disciplina $index',
+    workload: 60,
+    term: '2026-2',
+    createdAt: _now,
+    updatedAt: _now,
+  );
+
+  testWidgets(
+    'summarizes pending classes per discipline, newest first, behind Arquivos',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final courses = [for (var i = 1; i <= 7; i++) course(i)];
+      // Discipline i has i pending classes; its newest is i days ago.
+      final sessions = {
+        for (final (index, item) in courses.indexed)
+          item.id: [
+            for (var day = 0; day <= index; day++)
+              _session(
+                id: 's${index + 1}-$day',
+                startsAt: _now.subtract(Duration(days: index + 1 + day)),
+              ),
+          ],
+      };
+      final opened = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PendingCenterPage(
+            courses: courses,
+            sessionsByCourse: sessions,
+            datesByCourse: const {},
+            now: () => _now,
+            logger: _Logger(),
+            onOpenAttendance: (selected, session) async =>
+                opened.add('${selected.id}:${session.id}'),
+            onOpenDate: (_, _) async {},
+            onOpenCalendar: () async {},
+            onOpenSyncIssue: () async {},
+            onReviewSchedules: (_) async {},
+            loadMaterialFailures: () async => const [
+              PendingMaterialFailure(
+                id: '2026-2/3701/1',
+                name: 'a.pdf',
+                code: 'unavailable',
+                courseId: 'course-1',
+              ),
+            ],
+            onOpenMaterials: (_, {required retry}) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1 + 2 + ... + 7 classes, five disciplines in the summary.
+      expect(find.text('28 aulas pendentes'), findsOneWidget);
+      expect(find.text('Ver todas (28)'), findsOneWidget);
+      expect(
+        find.byKey(const Key('pending-center-attendance-course-1-s1-0')),
+        findsOneWidget,
+      );
+      expect(find.text('Disciplina 6'), findsNothing);
+      expect(
+        find.textContaining('5 aulas sem registro · última em'),
+        findsOneWidget,
+      );
+      // Short actionable cards come before the attendance backlog.
+      expect(
+        tester.getTopLeft(find.text('Arquivos')).dy,
+        lessThan(tester.getTopLeft(find.text('Frequência')).dy),
+      );
+      final upcoming = find.text('Próximos 7 dias');
+      await tester.scrollUntilVisible(upcoming, 200);
+      expect(upcoming, findsOneWidget);
+
+      final group = find.byKey(
+        const Key('pending-center-attendance-course-3-s3-0'),
+      );
+      await tester.scrollUntilVisible(group, -200);
+      await tester.tap(group);
+      await tester.pumpAndSettle();
+      // The group opens the review of its most recent pending class.
+      expect(opened, ['course-3:s3-0']);
+
+      final toggle = find.byKey(const Key('pending-center-attendance-toggle'));
+      await tester.scrollUntilVisible(toggle, 200);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final older = find.byKey(
+        const Key('pending-center-attendance-course-7-s7-6'),
+      );
+      await tester.scrollUntilVisible(older, 300);
+      await tester.tap(older);
+      await tester.pumpAndSettle();
+      expect(opened.last, 'course-7:s7-6');
+
+      await tester.scrollUntilVisible(find.text('Mostrar resumo'), 300);
+      await tester.tap(find.text('Mostrar resumo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mostrar resumo'), findsNothing);
+      expect(find.text('Disciplina 7'), findsNothing);
+    },
+  );
+
+  testWidgets('a single pending class per discipline needs no expansion', (
+    tester,
+  ) async {
+    final courses = [course(1), course(2)];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PendingCenterPage(
+          courses: courses,
+          sessionsByCourse: {
+            for (final item in courses)
+              item.id: [
+                _session(
+                  id: 'only',
+                  startsAt: _now.subtract(const Duration(days: 1)),
+                ),
+              ],
+          },
+          datesByCourse: const {},
+          now: () => _now,
+          logger: _Logger(),
+          onOpenAttendance: (_, _) async {},
+          onOpenDate: (_, _) async {},
+          onOpenCalendar: () async {},
+          onOpenSyncIssue: () async {},
+          onReviewSchedules: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 aulas pendentes'), findsOneWidget);
+    expect(
+      find.byKey(const Key('pending-center-attendance-toggle')),
+      findsNothing,
+    );
+    expect(find.textContaining('aulas sem registro'), findsNothing);
+  });
+
+  test('groups keep the order of the newest pending class', () {
+    final first = course(1);
+    final second = course(2);
+    SessionRecord at(String id, int days) => _session(
+      id: id,
+      startsAt: _now.subtract(Duration(days: days)),
+    );
+    final groups = groupPendingAttendance([
+      (course: second, session: at('b1', 1)),
+      (course: first, session: at('a1', 2)),
+      (course: second, session: at('b2', 3)),
+    ]);
+    expect(groups.map((group) => group.course.id), ['course-2', 'course-1']);
+    expect(groups.first.items.map((item) => item.session.id), ['b1', 'b2']);
   });
 }

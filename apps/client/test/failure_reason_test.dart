@@ -53,6 +53,11 @@ void main() {
     for (final code in [
       'timeout',
       'ufmgUnavailable',
+      'credentialsUnavailable',
+      'SocketException',
+      'ClientException',
+      'TimeoutException',
+      'network-request-failed',
       'io_failure',
       'incomplete_body',
     ]) {

@@ -45,12 +45,19 @@ FailureReason failureReasonOf(Object error) =>
     failureReasonForCode(materialFailureCode(error));
 
 /// Classifies backend error names and native download codes alike.
+/// Offline, the request may fail before the transport (no Firebase/App
+/// Check credential, raw socket or SDK network error): also a network wait.
 FailureReason failureReasonForCode(String code) => switch (code) {
   'unavailable' ||
   'timeout' ||
   'ufmgUnavailable' ||
+  'credentialsUnavailable' ||
   'io_failure' ||
-  'incomplete_body' => FailureReason.network,
+  'incomplete_body' ||
+  'SocketException' ||
+  'ClientException' ||
+  'TimeoutException' ||
+  'network-request-failed' => FailureReason.network,
   'moodleAuthorizationRequired' ||
   'ufmgReauthenticationRequired' ||
   'ufmgCredentialsInvalid' ||

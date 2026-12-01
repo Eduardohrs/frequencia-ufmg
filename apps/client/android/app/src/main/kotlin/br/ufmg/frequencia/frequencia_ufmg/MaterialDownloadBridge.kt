@@ -53,6 +53,10 @@ class MaterialDownloadBridge(private val context: Context) {
                     }, ContextCompat.getMainExecutor(context))
                 }
                 "listQueue" -> listQueue(arguments, result)
+                "reportBatch" -> {
+                    reportBatch(arguments)
+                    result.success(null)
+                }
                 "dismiss" -> {
                     dismiss(arguments)
                     result.success(null)
@@ -118,6 +122,22 @@ class MaterialDownloadBridge(private val context: Context) {
                 mapOf("stage" to "service_launch", "batch_id" to session,
                     "cause_type" to error.javaClass.simpleName, "cause_message" to error.message?.take(600)))
         }
+    }
+
+    private fun reportBatch(arguments: Map<*, *>) {
+        val namespace = requireNamespace(arguments)
+        val failed = (arguments["failed_count"] as? Number)?.toInt() ?: throw IllegalArgumentException("failed_count")
+        require(failed in 0..1000)
+        val reason = arguments["failure_reason"] as? String ?: ""
+        require(reason in setOf("", "network", "authentication", "absent", "other"))
+        val course = arguments["course_id"] as? String ?: ""
+        require(course.length <= 128)
+        val files = (arguments["file_ids"] as? List<*> ?: emptyList<Any>()).map {
+            (it as? String)?.takeIf { id -> id.isNotEmpty() && id.length <= 512 } ?: throw IllegalArgumentException("file_ids")
+        }
+        require(files.size <= 2000)
+        MaterialDownloadNotifications.reportBatch(context, namespace, MaterialDownloadNotificationPolicy.Batch(
+            requireString(arguments, "batch_id", 96), requireString(arguments, "label", 200), course, failed, reason, files))
     }
 
     private fun listQueue(arguments: Map<*, *>, result: MethodChannel.Result) {

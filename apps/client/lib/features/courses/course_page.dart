@@ -10,6 +10,7 @@ import '../../data/automatic_checkpoint_scheduler.dart';
 import '../../data/ufmg_credential_vault.dart';
 import '../ufmg/academic_sync_host.dart';
 import '../../data/first_checkpoint.dart';
+import '../../data/material_batch_report.dart';
 import '../../data/campus_location.dart';
 import '../../data/academic_agenda.dart';
 
@@ -145,6 +146,10 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   bool _deliveryDirty = false;
   bool _noticePending = false, _checkpointOpen = false;
   int _noticeRevision = 0;
+  int _materialNoticeRevision = 0;
+
+  /// Discipline of a tapped "arquivos não baixados" notice ('' for none).
+  String? _materialNoticeCourse;
   bool _deliveryActive = true;
   bool _checkpointSchedulingAllowed = true;
   AutomaticCheckpointScheduler? _automaticCheckpoints;
@@ -165,6 +170,18 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   }
 
   void _onDeliveryUpdate(Map<String, Object?> event) {
+    if (event['action'] == 'open_materials') {
+      final revision = event['open_revision'];
+      // The notice belongs to this account's material queue only.
+      if (event['namespace'] == materialNamespace(widget.user.id) &&
+          revision is int &&
+          revision > _materialNoticeRevision) {
+        _materialNoticeRevision = revision;
+        _materialNoticeCourse = event['course_id'] as String? ?? '';
+        _refreshDeliveryIfNeeded();
+      }
+      return;
+    }
     if (event['account_id'] == widget.user.id &&
         event['action'] == 'open_checkpoints') {
       final revision = event['open_revision'];
@@ -189,6 +206,14 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   }
 
   void _refreshDeliveryIfNeeded() {
+    final materialCourse = _materialNoticeCourse;
+    if (mounted && materialCourse != null && _deliveryActive && !_loading) {
+      _materialNoticeCourse = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openMaterialNotice(materialCourse));
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
     if (mounted && _noticePending && _deliveryActive && !_loading) {
       _noticePending = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1668,6 +1693,21 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
       ),
     );
     if (mounted) await _load();
+  }
+
+  /// A failed-batch notice opens that discipline's files, as the Avisos card
+  /// does, or Avisos itself when the discipline is unknown here.
+  Future<void> _openMaterialNotice(String courseId) async {
+    emitOperationalEvent(widget.logger, 'material_failure_notice_opened', {
+      'stage': 'notification_open',
+      'has_course': courseId.isNotEmpty,
+    });
+    if (widget.ufmgSessionGateway != null &&
+        _courses.any((course) => course.id == courseId)) {
+      await _openMaterialsFromPending(courseId, retry: false);
+    } else {
+      await _openPendingCenter();
+    }
   }
 
   /// Avisos → materials of the failed files' discipline (or all materials

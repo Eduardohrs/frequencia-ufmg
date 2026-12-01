@@ -11,6 +11,7 @@ import 'package:frequencia_ufmg/features/ufmg/ufmg_connection_page.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:frequencia_ufmg/data/study_plan.dart';
+import 'package:frequencia_ufmg/data/material_batch_report.dart';
 import 'package:frequencia_ufmg/data/material_preparation_failure_cache.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:frequencia_ufmg/data/first_checkpoint.dart';
@@ -3391,6 +3392,104 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('Arquivos'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'a failed-batch notice opens its discipline files, or Avisos, once',
+    (tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final updates = StreamController<Map<String, Object?>>.broadcast();
+      addTearDown(updates.close);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        FirstCheckpointGateway.channel,
+        (_) async => [],
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          FirstCheckpointGateway.channel,
+          null,
+        ),
+      );
+      final course = CourseRecord(
+        id: 'course-1',
+        code: 'DCC203',
+        name: 'Programação Orientada a Objetos',
+        workload: 60,
+        term: '2026-2',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final logger = _RecordingAppLogger();
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: CoursePage(
+            repository: _FakeCourseRepository(courses: [course]),
+            meetingRepository: _FakeMeetingRepository(),
+            sessionRepository: _FakeSessionRepository({course.id: []}),
+            attendancePermissions: _PermissionGateway(),
+            user: user,
+            logger: logger,
+            onSignOut: () async {},
+            ufmgSessionGateway: _UFMGGateway(),
+            now: () => now,
+            checkpointDeliveryUpdates: updates.stream,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final namespace = materialNamespace(user.id);
+      // Another account's queue, or a malformed revision, opens nothing.
+      updates
+        ..add({
+          'action': 'open_materials',
+          'namespace': materialNamespace('someone-else'),
+          'course_id': course.id,
+          'open_revision': 1,
+        })
+        ..add({
+          'action': 'open_materials',
+          'namespace': namespace,
+          'course_id': course.id,
+          'open_revision': 'bad',
+        });
+      await tester.pumpAndSettle();
+      expect(find.text('Materiais do Moodle'), findsNothing);
+
+      updates.add({
+        'action': 'open_materials',
+        'namespace': namespace,
+        'course_id': course.id,
+        'open_revision': 1,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Materiais do Moodle'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      // The same notice delivered again does not reopen it.
+      updates.add({
+        'action': 'open_materials',
+        'namespace': namespace,
+        'course_id': course.id,
+        'open_revision': 1,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Materiais do Moodle'), findsNothing);
+
+      updates.add({
+        'action': 'open_materials',
+        'namespace': namespace,
+        'course_id': '',
+        'open_revision': 2,
+      });
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pending-center-list')), findsOneWidget);
+      expect(logger.events, contains('material_failure_notice_opened'));
       await tester.pumpWidget(const SizedBox());
     },
   );
