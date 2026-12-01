@@ -12,7 +12,13 @@ final class AcademicSyncController extends ChangeNotifier {
     required this.gateway,
     required this.logger,
     String Function()? idGenerator,
+    this.silentReconnect,
   }) : _idGenerator = idGenerator ?? _newId;
+
+  /// Opt-in device password re-login (Android). When UFMG rejects the saved
+  /// session during a sync, it is called once; on success the sync is
+  /// repeated once with a new operation id.
+  final Future<bool> Function()? silentReconnect;
 
   final BackendAcademicSyncProgressGateway gateway;
   final AppLogger logger;
@@ -154,18 +160,50 @@ final class AcademicSyncController extends ChangeNotifier {
       final completed = await runAuditedOperation(
         logger: logger,
         operation: AuditedOperation.academicSync,
-        action: () => restore
-            ? gateway.restoreAcademicSync(
-                id,
-                onPoll: _onPoll,
-                onPollFailure: _onPollFailure,
-              )
-            : gateway.syncWithProgress(
-                id,
-                force: force,
-                onPoll: _onPoll,
-                onPollFailure: _onPollFailure,
-              ),
+        action: () async {
+          if (restore) {
+            return gateway.restoreAcademicSync(
+              id,
+              onPoll: _onPoll,
+              onPollFailure: _onPollFailure,
+            );
+          }
+          try {
+            return await gateway.syncWithProgress(
+              id,
+              force: force,
+              onPoll: _onPoll,
+              onPollFailure: _onPollFailure,
+            );
+          } on PythonBackendException catch (failure) {
+            final reconnect = silentReconnect;
+            if (failure.code !=
+                    PythonBackendError.ufmgReauthenticationRequired ||
+                reconnect == null ||
+                !await reconnect()) {
+              rethrow;
+            }
+            final retryId = _idGenerator();
+            _stopWatching(id);
+            _operationId = retryId;
+            progress = AcademicSyncProgress(
+              operationId: retryId,
+              completed: 0,
+              status: 'running',
+            );
+            _logSyncEvent('academic_sync_retried_after_reconnect', {
+              'attempts': _pollAttempt,
+              'elapsed_ms': _elapsed.elapsedMilliseconds,
+            });
+            _watch(retryId);
+            return gateway.syncWithProgress(
+              retryId,
+              force: force,
+              onPoll: _onPoll,
+              onPollFailure: _onPollFailure,
+            );
+          }
+        },
       );
       result = completed;
       observationLost = false;
@@ -173,7 +211,7 @@ final class AcademicSyncController extends ChangeNotifier {
       visible = issues.isNotEmpty;
       final status = issues.isEmpty ? 'succeeded' : 'partial';
       progress = AcademicSyncProgress(
-        operationId: id,
+        operationId: _operationId ?? id,
         completed: 3,
         status: status,
         reviewRequired: issues.length,
@@ -208,7 +246,7 @@ final class AcademicSyncController extends ChangeNotifier {
       }
       rethrow;
     } finally {
-      _stopWatching(id);
+      _stopWatching(_operationId ?? id);
       _active = null;
       if (!receivedProgress && !progressUnavailable) {
         _recordEvent(

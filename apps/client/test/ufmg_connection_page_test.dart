@@ -1,3 +1,4 @@
+import 'package:frequencia_ufmg/data/ufmg_credential_vault.dart';
 import 'package:frequencia_ufmg/design/course_visuals.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'dart:convert';
@@ -4382,6 +4383,168 @@ void main() {
       );
     },
   );
+
+  group('device password (Android opt-in)', () {
+    late UfmgCredentialVault previous;
+    setUp(() => previous = ufmgCredentialVault);
+    tearDown(() => ufmgCredentialVault = previous);
+
+    Future<_Gateway> pumpDisconnected(WidgetTester tester) async {
+      final gateway = _Gateway(
+        status: const PythonUFMGSessionStatus(
+          connected: false,
+          reauthenticationRequired: true,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(gateway: gateway, logger: _Logger()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return gateway;
+    }
+
+    Future<void> pumpPage(WidgetTester tester, _Gateway gateway) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(gateway: gateway, logger: _Logger()),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> connect(WidgetTester tester) async {
+      await tester.enterText(find.byKey(const Key('ufmg-username')), 'student');
+      await tester.enterText(find.byKey(const Key('ufmg-password')), 'secret');
+      await tester.ensureVisible(find.byKey(const Key('ufmg-connect')));
+      await tester.tap(find.byKey(const Key('ufmg-connect')));
+      await tester.pumpAndSettle();
+    }
+
+    bool? rememberValue(WidgetTester tester) => tester
+        .widget<CheckboxListTile>(
+          find.byKey(const Key('ufmg-remember-password')),
+        )
+        .value;
+
+    testWidgets('saves the password only after explicit consent', (
+      tester,
+    ) async {
+      final vault = _DeviceVault();
+      ufmgCredentialVault = vault;
+      await pumpDisconnected(tester);
+
+      expect(find.text('Lembrar minha senha neste celular'), findsOneWidget);
+      expect(find.text(rememberPasswordConsent), findsOneWidget);
+      expect(rememberValue(tester), isFalse);
+      await tester.ensureVisible(
+        find.byKey(const Key('ufmg-remember-password')),
+      );
+      await tester.tap(find.byKey(const Key('ufmg-remember-password')));
+      await tester.pump();
+      await connect(tester);
+
+      expect(vault.saved?.username, 'student');
+      expect(vault.saved?.password, 'secret');
+      expect(find.text('secret'), findsNothing);
+    });
+
+    testWidgets('without consent nothing is stored, and opting out forgets', (
+      tester,
+    ) async {
+      final empty = _DeviceVault();
+      ufmgCredentialVault = empty;
+      await pumpDisconnected(tester);
+      await connect(tester);
+      expect(empty.saved, isNull);
+      expect(empty.forgets, 0);
+
+      final saved = _DeviceVault(
+        saved: const UfmgSavedCredential(username: 'student', password: 'old'),
+      );
+      ufmgCredentialVault = saved;
+      await tester.pumpWidget(const SizedBox());
+      await pumpDisconnected(tester);
+      expect(rememberValue(tester), isTrue);
+      await tester.ensureVisible(
+        find.byKey(const Key('ufmg-remember-password')),
+      );
+      await tester.tap(find.byKey(const Key('ufmg-remember-password')));
+      await tester.pump();
+      await connect(tester);
+      expect(saved.saved, isNull);
+      expect(saved.forgets, 1);
+    });
+
+    testWidgets('forget button and disconnect delete the saved password', (
+      tester,
+    ) async {
+      final vault = _DeviceVault(
+        saved: const UfmgSavedCredential(
+          username: 'student',
+          password: 'secret',
+        ),
+      );
+      ufmgCredentialVault = vault;
+      final gateway = await pumpDisconnected(tester);
+      await connect(tester);
+      await tester.tap(find.byKey(const Key('ufmg-manage-connection')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('ufmg-forget-password')));
+      await tester.tap(find.byKey(const Key('ufmg-forget-password')));
+      await tester.pumpAndSettle();
+      expect(vault.saved, isNull);
+      expect(find.text('Senha apagada deste celular.'), findsOneWidget);
+      expect(find.byKey(const Key('ufmg-forget-password')), findsNothing);
+
+      vault.saved = const UfmgSavedCredential(
+        username: 'student',
+        password: 'x',
+      );
+      await pumpPage(tester, gateway);
+      await tester.tap(find.byKey(const Key('ufmg-manage-connection')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('ufmg-disconnect')));
+      await tester.tap(find.byKey(const Key('ufmg-disconnect')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Desconectar'));
+      await tester.pumpAndSettle();
+      expect(gateway.disconnectCalls, 1);
+      expect(vault.saved, isNull);
+    });
+
+    testWidgets('keystore failures only disable the optional feature', (
+      tester,
+    ) async {
+      ufmgCredentialVault = _DeviceVault(readFails: true);
+      await pumpDisconnected(tester);
+      expect(rememberValue(tester), isFalse);
+
+      final failing = _DeviceVault(writeFails: true);
+      ufmgCredentialVault = failing;
+      await tester.pumpWidget(const SizedBox());
+      final gateway = await pumpDisconnected(tester);
+      await tester.ensureVisible(
+        find.byKey(const Key('ufmg-remember-password')),
+      );
+      await tester.tap(find.byKey(const Key('ufmg-remember-password')));
+      await tester.pump();
+      await connect(tester);
+      expect(failing.saved, isNull);
+      expect(find.text('UFMG conectada'), findsOneWidget);
+
+      failing.saved = const UfmgSavedCredential(username: 'a', password: 'b');
+      await pumpPage(tester, gateway);
+      await tester.tap(find.byKey(const Key('ufmg-manage-connection')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('ufmg-forget-password')));
+      await tester.tap(find.byKey(const Key('ufmg-forget-password')));
+      await tester.pumpAndSettle();
+      expect(failing.saved, isNotNull);
+    });
+  });
 }
 
 PythonMoodleMaterialFile _materialFile(String name, int size) =>
@@ -4421,6 +4584,40 @@ PythonMoodleCourseContent _catalogCourse(
     ),
   ],
 );
+
+final class _DeviceVault implements UfmgCredentialVault {
+  _DeviceVault({this.saved, this.readFails = false, this.writeFails = false});
+
+  UfmgSavedCredential? saved;
+  final bool readFails;
+  final bool writeFails;
+  int forgets = 0;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<UfmgSavedCredential?> read() async {
+    if (readFails) throw StateError('keystore');
+    return saved;
+  }
+
+  @override
+  Future<void> save({
+    required String username,
+    required String password,
+  }) async {
+    if (writeFails) throw StateError('keystore');
+    saved = UfmgSavedCredential(username: username, password: password);
+  }
+
+  @override
+  Future<void> forget() async {
+    if (writeFails) throw StateError('keystore');
+    forgets++;
+    saved = null;
+  }
+}
 
 final class _PendencyGateway extends _UnifiedGateway
     implements BackendSchedulePendencyGateway {
