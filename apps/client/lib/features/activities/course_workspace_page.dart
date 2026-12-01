@@ -697,7 +697,7 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
                 Text(
                   detail.datesText.isEmpty
                       ? 'Sem prazo publicado'
-                      : detail.datesText,
+                      : readableDatesText(detail.datesText),
                 ),
                 if (detail.description.isNotEmpty) ...[
                   const SizedBox(height: 24),
@@ -998,7 +998,7 @@ class _CourseWorkspacePageState extends State<CourseWorkspacePage> {
             overflow: TextOverflow.ellipsis,
           ),
           if (detail.hasDueDate && detail.datesText.trim().isNotEmpty)
-            Text(detail.datesText),
+            Text(readableDatesText(detail.datesText)),
         ],
       ],
     );
@@ -1168,6 +1168,20 @@ String _planDate(String value) {
   if (value.contains('T')) return _displayDate(date);
   return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 }
+
+final _isoInstant = RegExp(
+  r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))( (?=\S))?',
+);
+
+/// Moodle structured dates arrive as ISO instants ("Vencimento:
+/// 2026-09-28T02:59:00+00:00"); show them in São Paulo time, one per line.
+@visibleForTesting
+String readableDatesText(String text) =>
+    text.replaceAllMapped(_isoInstant, (match) {
+      // The pattern only matches well-formed ISO instants.
+      final parsed = DateTime.parse(match.group(1)!);
+      return '${_displayDate(parsed)}${match.group(2) == null ? '' : '\n'}';
+    });
 
 String _displayDate(DateTime value) {
   final local = tz.TZDateTime.from(value, tz.getLocation('America/Sao_Paulo'));
