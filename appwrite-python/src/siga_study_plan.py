@@ -168,12 +168,19 @@ class _Response:
 
 class _Http:
     def __init__(
-        self, opener: _Opener, *, timeout: float, deadline: float, clock: Callable[[], float]
+        self,
+        opener: _Opener,
+        *,
+        timeout: float,
+        deadline: float,
+        clock: Callable[[], float],
+        telemetry: Telemetry | None = None,
     ) -> None:
         self._opener = opener
         self._timeout = timeout
         self._deadline = deadline
         self._clock = clock
+        self._telemetry = telemetry
         self.requests = 0
         self.response_bytes = 0
 
@@ -198,6 +205,38 @@ class _Http:
         if self._clock() >= self._deadline:
             raise StudyPlanUnavailable("deadline_exceeded")
         self.requests += 1
+        started = self._clock()
+        outcome, reason, status, size = "failed", "", None, 0
+        try:
+            response = self._exchange(request)
+            outcome, size = "succeeded", response.size
+            return response
+        except StudyPlanUnavailable as error:
+            reason, status = error.reason, error.upstream_status
+            raise
+        except InvalidStudyPlanPage as error:
+            outcome, reason = "parse_error", error.reason
+            raise
+        finally:
+            # One line per request (path only, never form values) so a slow
+            # or failing step of the JSF navigation is visible in production.
+            _emit(
+                self._telemetry,
+                "siga_http_request_completed",
+                {
+                    "host": _HOST,
+                    "path": urlsplit(request.full_url).path,
+                    "method": request.get_method(),
+                    "outcome": outcome,
+                    "reason": reason,
+                    "status_code": status,
+                    "duration_ms": round((self._clock() - started) * 1_000, 3),
+                    "response_bytes": size,
+                    "consumer": "siga_study_plan",
+                },
+            )
+
+    def _exchange(self, request: Request) -> _Response:
         try:
             with self._opener.open(request, timeout=self._timeout) as response:
                 raw = response.read(_MAX_RESPONSE_BYTES + 1)
@@ -549,10 +588,11 @@ class SigaStudyPlanClient:
         self,
         *,
         opener_factory: Callable[[CookieJar], _Opener] = default_opener,
-        timeout_seconds: float = 12,
+        timeout_seconds: float = 20,
         budget_seconds: float = 40,
         parallel_plans: int = 4,
         clock: Callable[[], float] = monotonic,
+        telemetry: Telemetry | None = None,
     ) -> None:
         if (
             not 1 <= timeout_seconds <= 20
@@ -561,6 +601,7 @@ class SigaStudyPlanClient:
         ):
             raise ValueError("invalid SIGA study plan limits")
         self._parallel = parallel_plans
+        self._telemetry = telemetry
         self._factory = opener_factory
         self._timeout = timeout_seconds
         self._budget = budget_seconds
@@ -581,6 +622,7 @@ class SigaStudyPlanClient:
                 timeout=self._timeout,
                 deadline=deadline,
                 clock=self._clock,
+                telemetry=self._telemetry,
             )
             sessions.append(http)
             return http
@@ -719,6 +761,10 @@ class _Client(Protocol):
     def fetch(self, token: str) -> list[dict[str, object]]: ...
 
 
+_MAX_ATTEMPTS = 2
+_RETRY_WITHIN_SECONDS = 30
+
+
 class SigaStudyPlanSync:
     """Best-effort capture on the SIGA refresh path; never raises."""
 
@@ -743,8 +789,28 @@ class SigaStudyPlanSync:
         reason = ""
         status: int | None = None
         plans: list[dict[str, object]] = []
+        attempts = 0
+        requests = 0
+        response_bytes = 0
         try:
-            plans = self._client.fetch(token)
+            while True:
+                attempts += 1
+                try:
+                    plans = self._client.fetch(token)
+                    break
+                except StudyPlanUnavailable as error:
+                    # SIGA shares its host with the Diário reports generated in
+                    # the same sync; one stalled request is retried once while
+                    # there is time left, never a rejected session.
+                    if (
+                        error.reason != "timeout"
+                        or attempts >= _MAX_ATTEMPTS
+                        or self._clock() - started > _RETRY_WITHIN_SECONDS
+                    ):
+                        raise
+                finally:
+                    requests += self._client.requests
+                    response_bytes += self._client.response_bytes
             self._repository.save(
                 {
                     "schemaVersion": 1,
@@ -780,8 +846,9 @@ class SigaStudyPlanSync:
                     "reason": reason,
                     "status_code": status,
                     "duration_ms": round((self._clock() - started) * 1_000, 3),
-                    "request_count": self._client.requests,
-                    "response_bytes": self._client.response_bytes,
+                    "request_count": requests,
+                    "response_bytes": response_bytes,
+                    "attempts": attempts,
                     "plan_count": len(plans),
                     "semester_count": len(semesters),
                     "activity_count": sum(len(_list(s.get("activities"))) for s in semesters),
