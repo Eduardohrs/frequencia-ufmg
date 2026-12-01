@@ -4953,3 +4953,9 @@ def test_rest_activity_updates_reject_malformed_payloads(body, reason) -> None:
             webservice_token="b" * 16, term="2026-2", course_id=1, since=1
         )
     assert caught.value.reason == reason
+
+
+def test_event_parser_decodes_html_entities_in_moodle_names() -> None:
+    raw = json.loads(_calendar_response())[0]["data"]["weeks"][0]["days"][0]["events"][0]
+    raw["name"] = "Término de Avaliação - Interferência &amp; Difração"
+    assert _event(raw)["title"] == "Término de Avaliação - Interferência & Difração"

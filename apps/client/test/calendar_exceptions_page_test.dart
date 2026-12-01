@@ -494,6 +494,8 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('makeup-calls-1')));
       await tester.pumpAndSettle();
+      expect(find.text('1 chamada'), findsWidgets);
+      expect(find.text('1 chamadas'), findsNothing);
       await tester.tap(find.text('2 chamadas').last);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('makeup-lessons')));

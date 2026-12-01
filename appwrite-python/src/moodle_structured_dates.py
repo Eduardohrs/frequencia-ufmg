@@ -1,5 +1,6 @@
 """Read bounded, structured Moodle data through SSO or a saved Moodle token."""
 
+import html
 import json
 import re
 import unicodedata
@@ -2243,9 +2244,15 @@ def _calendar_events(data: dict[str, Any]) -> Iterable[dict[str, Any]]:
                 yield event
 
 
+def _plain_name(value: object) -> object:
+    """Moodle web services return names HTML-escaped ("Interferência &amp; Difração")."""
+
+    return html.unescape(value) if isinstance(value, str) else value
+
+
 def _event(raw: dict[str, Any]) -> dict[str, str]:
     event_id = raw.get("id")
-    title = raw.get("name")
+    title = _plain_name(raw.get("name"))
     timestamp = raw.get("timestart")
     course = raw.get("course")
     module = raw.get("modulename")
@@ -2534,7 +2541,7 @@ def _parse_course_states_full(
                     raise ValueError("course_module_id_range")
                 if not isinstance(raw_title, str):
                     raise ValueError("course_module_title_type")
-                title = raw_title.strip()
+                title = html.unescape(raw_title).strip()
                 if not title:
                     raise ValueError("course_module_title_empty")
                 if len(title) > 1_024:
@@ -2746,6 +2753,7 @@ def _parse_course_contents_candidates(
                 ):
                     raise ValueError("mobile_course_contents_candidate")
                 key = str(source_id)
+                title = html.unescape(title)
                 candidate: dict[str, object] = {
                     "source_id": key,
                     "title": title.strip(),
