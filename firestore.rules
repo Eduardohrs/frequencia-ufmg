@@ -309,6 +309,49 @@ service cloud.firestore {
         && hasValidAuditFields(data);
     }
 
+    function isValidGradeTotal(total) {
+      return total is map
+        && hasExactFields(total, ['moodleCourseId', 'origin', 'grade'])
+        && total.moodleCourseId is int
+        && total.moodleCourseId >= 1
+        && total.moodleCourseId <= 2147483647
+        && total.origin in ['canonical', 'metaturma']
+        && (total.grade == null
+          || (total.grade is string && total.grade.size() >= 1 && total.grade.size() <= 64));
+    }
+
+    // Moodle grades are a source-scoped snapshot: totals refresh every sync,
+    // while the per-item JSON (and its own capture time) is optional and is
+    // left untouched by a sync that could not read the items.
+    function isValidMoodleGradeSnapshot(data) {
+      let required = ['schemaVersion', 'term', 'totals', 'capturedAt'];
+      let itemFields = ['itemsJson', 'itemsHash', 'itemsCapturedAt'];
+      let totals = data.totals;
+      let hasItems = data.keys().hasAny(itemFields);
+      return data.keys().hasAll(required)
+        && data.keys().hasOnly(required.concat(itemFields))
+        && data.schemaVersion == 1
+        && data.term is string
+        && data.term.matches('^20[2-9][0-9]-[12]$')
+        && totals is list
+        && totals.size() >= 1
+        && totals.size() <= 6
+        && isValidGradeTotal(totals[0])
+        && (totals.size() < 2 || isValidGradeTotal(totals[1]))
+        && (totals.size() < 3 || isValidGradeTotal(totals[2]))
+        && (totals.size() < 4 || isValidGradeTotal(totals[3]))
+        && (totals.size() < 5 || isValidGradeTotal(totals[4]))
+        && (totals.size() < 6 || isValidGradeTotal(totals[5]))
+        && data.capturedAt is timestamp
+        && (!hasItems
+          || (data.keys().hasAll(itemFields)
+            && data.itemsJson is string
+            && data.itemsJson.size() <= 300000
+            && data.itemsHash is string
+            && data.itemsHash.matches('^[0-9a-f]{64}$')
+            && data.itemsCapturedAt is timestamp));
+    }
+
     match /users/{userId}/courses/{courseId} {
       allow read, delete: if owns(userId);
       allow create: if owns(userId) && isValidCourse(request.resource.data);
@@ -372,6 +415,21 @@ service cloud.firestore {
           && request.resource.data.contentHash is string
           && request.resource.data.contentHash.matches('^[0-9a-f]{64}$')
           && request.resource.data.updatedAt is timestamp;
+      }
+
+      match /gradeSnapshots/{sourceId} {
+        allow read, delete: if owns(userId);
+        allow create: if owns(userId)
+          && sourceId == 'moodle'
+          && exists(/databases/$(database)/documents/users/$(userId)/courses/$(courseId))
+          && isValidMoodleGradeSnapshot(request.resource.data);
+        // An older, slower sync must not overwrite a newer capture.
+        allow update: if owns(userId)
+          && sourceId == 'moodle'
+          && isValidMoodleGradeSnapshot(request.resource.data)
+          && request.resource.data.capturedAt >= resource.data.capturedAt
+          && (!('itemsCapturedAt' in resource.data)
+            || request.resource.data.itemsCapturedAt >= resource.data.itemsCapturedAt);
       }
 
       match /teachingPlans/{planId} {
