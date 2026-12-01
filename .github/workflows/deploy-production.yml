@@ -286,6 +286,28 @@ jobs:
 
           echo "deployment=$deployment" >> "$GITHUB_OUTPUT"
 
+      - name: Prune old Appwrite deployments (keep active + 3 newest)
+        # Every deploy stores a ~20 MB build; 81 of them filled 75% of the
+        # free-plan storage. Best effort: a pruning failure never blocks the
+        # release, and the active deployment and the 3 newest others (which
+        # include the rollback target) are always kept.
+        continue-on-error: true
+        run: |
+          active=$(npx --yes appwrite-cli@28.8.0 functions get             --function-id "$APPWRITE_FUNCTION_ID" --json | jq -r '.deploymentId')
+          if [[ -z "$active" || "$active" == "null" ]]; then
+            echo "::warning title=Appwrite prune skipped::Active deployment unknown."
+            exit 0
+          fi
+          stale=$(npx --yes appwrite-cli@28.8.0 functions list-deployments             --function-id "$APPWRITE_FUNCTION_ID"             --queries '{"method":"limit","values":[100]}' --json |             jq -r --arg active "$active"               '[.deployments[] | select(."$id" != $active)]
+               | sort_by(."$createdAt") | reverse | .[3:] | .[] | ."$id"')
+          pruned=0
+          for id in $stale; do
+            if npx --yes appwrite-cli@28.8.0 functions delete-deployment               --function-id "$APPWRITE_FUNCTION_ID" --deployment-id "$id" >/dev/null; then
+              pruned=$((pruned + 1))
+            fi
+          done
+          echo "Pruned $pruned old Appwrite deployments (kept $active + 3 newest)."
+
       - name: Generate APK checksum
         working-directory: apps/client
         id: checksum
