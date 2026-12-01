@@ -237,3 +237,80 @@ def test_sync_notifies_plan_importer_when_content_is_discovered(parallel_stages:
 
     assert result["content"] is content
     assert discovered == [content]
+
+
+@pytest.mark.parametrize("parallel_stages", [False, True])
+def test_sync_reads_grades_once_after_discovery_without_changing_the_result(
+    parallel_stages: bool,
+) -> None:
+    calls: list[tuple[str, int, object]] = []
+    events: list[tuple[str, dict[str, object]]] = []
+
+    def grade_sync(user_id: str, now: int, content: object = None) -> dict[str, int]:
+        calls.append((user_id, now, content))
+        return {"updated": 1}
+
+    result = MoodleSyncService(
+        _Stage({"created": 1}),
+        _Stage({"candidate_total": 2}),
+        _Stage({"direct_download_supported": True}),
+        grade_sync=grade_sync,
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        parallel_stages=parallel_stages,
+    ).sync("user-1", now=42)
+
+    assert calls == [("user-1", 42, {"candidate_total": 2})]
+    # Installed clients validate exact keys: grades never enter the response.
+    assert set(result) == {"dates", "content", "capabilities", "saml_connections"}
+    assert any(
+        event == "academic_sync_stage_completed" and fields["stage"] == "moodle_grade_snapshot"
+        for event, fields in events
+    )
+    graphs = [fields for event, fields in events if event == "sync_span_graph"]
+    if parallel_stages:
+        assert {
+            "name": "moodle_grade_snapshot",
+            "depends_on": ["moodle_content_discovery"],
+            "parallel_group": "after_content_discovery",
+        } in graphs[0]["nodes"]  # type: ignore[operator]
+    else:
+        assert graphs == []
+
+
+@pytest.mark.parametrize("parallel_stages", [False, True])
+def test_grade_failure_never_fails_the_moodle_sync(parallel_stages: bool) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+
+    def grade_sync(user_id: str, now: int, content: object = None) -> dict[str, int]:
+        raise InvalidMoodleResponse("nopermissions")
+
+    result = MoodleSyncService(
+        _Stage({"created": 1}),
+        _Stage({"candidate_total": 2}),
+        _Stage({"direct_download_supported": True}),
+        grade_sync=grade_sync,
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        parallel_stages=parallel_stages,
+    ).sync("user-1", now=42)
+
+    assert result["dates"] == {"created": 1}
+    failed = [
+        fields
+        for event, fields in events
+        if event == "academic_sync_stage_failed" and fields["stage"] == "moodle_grade_snapshot"
+    ]
+    assert failed[0]["reason"] == "nopermissions"
+
+
+def test_parallel_span_graph_omits_grade_node_without_grade_stage() -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    MoodleSyncService(
+        _Stage({"created": 1}),
+        _Stage({"candidate_total": 2}),
+        _Stage({"direct_download_supported": True}),
+        telemetry=lambda event, fields: events.append((event, dict(fields))),
+        parallel_stages=True,
+    ).sync("user-1", now=42)
+
+    graph = next(fields for event, fields in events if event == "sync_span_graph")
+    assert "moodle_grade_snapshot" not in [node["name"] for node in graph["nodes"]]  # type: ignore[attr-defined]

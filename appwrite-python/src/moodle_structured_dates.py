@@ -1284,6 +1284,98 @@ class MoodleStructuredDatesClient:
             self._diario_url_cache[key] = result
             return dict(result)
 
+    def fetch_course_grades(self, *, webservice_token: str, term: str) -> dict[int, str | None]:
+        """Read the student's per-course grade totals in one Moodle request.
+
+        ``gradereport_overview_get_course_grades`` returns Moodle's formatted
+        total for every enrolled course of this term.  The value is kept as
+        Moodle displays it; an empty or ``-`` total means "not graded" and is
+        returned as ``None`` (never as zero).
+        """
+
+        value, payload = self._webservice_json(
+            webservice_token,
+            term=term,
+            function="gradereport_overview_get_course_grades",
+            args={},
+        )
+        grades, warning_count = _parse_course_grades(value)
+        _emit(
+            self._telemetry,
+            "moodle_course_grades_read",
+            {
+                "term": term,
+                "response_bytes": len(payload),
+                "course_count": len(grades),
+                "graded_count": sum(grade is not None for grade in grades.values()),
+                "warning_count": warning_count,
+                "consumer": "course_grade_snapshot",
+            },
+        )
+        return grades
+
+    def fetch_user_grade_items(
+        self, *, webservice_token: str, term: str, course_ids: list[int]
+    ) -> dict[int, list[dict[str, object]] | None]:
+        """Read visible per-item grades, one bounded request per Moodle course.
+
+        ``gradereport_user_get_grade_items`` requires the student's own Moodle
+        user id, read once from ``core_webservice_get_site_info``.  A failed or
+        malformed course yields ``None`` so the caller keeps that course's
+        previous snapshot; a rejected token still propagates for renewal.
+        """
+
+        if (
+            len(course_ids) > MAX_COURSES
+            or len(set(course_ids)) != len(course_ids)
+            or any(
+                type(value) is not int or not 1 <= value <= 2_147_483_647 for value in course_ids
+            )
+        ):
+            raise ValueError("invalid Moodle grade course ids")
+        if not course_ids:
+            return {}
+        site_info, _ = self._webservice_json(
+            webservice_token, term=term, function="core_webservice_get_site_info", args={}
+        )
+        user_id = site_info.get("userid") if isinstance(site_info, dict) else None
+        if type(user_id) is not int or not 1 <= user_id <= 2_147_483_647:
+            raise InvalidMoodleResponse("site_info_userid")
+
+        def fetch_one(course_id: int) -> tuple[int, list[dict[str, object]] | None, str, int]:
+            try:
+                value, payload = self._webservice_json(
+                    webservice_token,
+                    term=term,
+                    function="gradereport_user_get_grade_items",
+                    args={"courseid": course_id, "userid": user_id},
+                )
+                items = _parse_user_grade_items(value, course_id=course_id, user_id=user_id)
+            except InvalidMoodleResponse as error:
+                return course_id, None, error.reason, 0
+            except MoodleUnavailable:
+                return course_id, None, "moodle_unavailable", 0
+            return course_id, items, "ok", len(payload)
+
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(course_ids)), thread_name_prefix="moodle-grade-items"
+        ) as pool:
+            outcomes = list(pool.map(fetch_one, course_ids))
+        _emit(
+            self._telemetry,
+            "moodle_grade_items_read",
+            {
+                "term": term,
+                "course_count": len(course_ids),
+                "failed_count": sum(items is None for _, items, _, _ in outcomes),
+                "failure_reasons": sorted({reason for _, _, reason, _ in outcomes} - {"ok"}),
+                "item_count": sum(len(items or []) for _, items, _, _ in outcomes),
+                "response_bytes": sum(size for _, _, _, size in outcomes),
+                "consumer": "course_grade_snapshot",
+            },
+        )
+        return {course_id: items for course_id, items, _, _ in outcomes}
+
     def fetch_course_activity_module_bulk(
         self,
         *,
@@ -3475,6 +3567,131 @@ def _parse_diario_url_targets(payload: bytes) -> tuple[dict[int, str], int, int]
     for module_id in conflicts:
         targets.pop(module_id, None)
     return targets, len(urls), len(warnings)
+
+
+_GRADE_TEXT = re.compile(r"[^<>\x00-\x1f\x7f]{1,64}")
+
+
+def _parse_course_grades(value: object) -> tuple[dict[int, str | None], int]:
+    """Validate ``gradereport_overview_get_course_grades`` strictly."""
+
+    if not isinstance(value, dict) or set(value) - {"grades", "warnings"}:
+        raise InvalidMoodleResponse("course_grades_shape")
+    grades = value.get("grades")
+    warnings = value.get("warnings", [])
+    if not isinstance(grades, list) or not isinstance(warnings, list):
+        raise InvalidMoodleResponse("course_grades_shape")
+    if len(grades) > MAX_CANDIDATES or len(warnings) > MAX_CANDIDATES:
+        raise InvalidMoodleResponse("course_grades_limit")
+    result: dict[int, str | None] = {}
+    for item in grades:
+        if not isinstance(item, dict):
+            raise InvalidMoodleResponse("course_grades_item_shape")
+        course_id = item.get("courseid")
+        grade = item.get("grade")
+        if type(course_id) is not int or not 1 <= course_id <= 2_147_483_647:
+            raise InvalidMoodleResponse("course_grades_item_shape")
+        if grade is not None and not isinstance(grade, str):
+            raise InvalidMoodleResponse("course_grades_item_shape")
+        normalized = _course_grade_text(grade)
+        if course_id in result and result[course_id] != normalized:
+            raise InvalidMoodleResponse("course_grades_conflict")
+        result[course_id] = normalized
+    return result, len(warnings)
+
+
+def _course_grade_text(grade: str | None, *, reason: str = "course_grades_value") -> str | None:
+    """Keep Moodle's displayed total; ``-``/empty means no published grade."""
+
+    if grade is None:
+        return None
+    text = " ".join(html.unescape(grade).split())
+    if text in {"", "-", "\u2013", "\u2014"}:
+        return None
+    if _GRADE_TEXT.fullmatch(text) is None:
+        raise InvalidMoodleResponse(reason)
+    return text
+
+
+MAX_GRADE_ITEMS_PER_COURSE = 150
+MAX_GRADE_ITEM_NAME = 255
+MAX_GRADE_FEEDBACK = 1_000
+_GRADE_ITEM_TYPE = re.compile(r"[a-z]{1,20}")
+_GRADE_ITEM_MODULE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+
+def _parse_user_grade_items(
+    value: object, *, course_id: int, user_id: int
+) -> list[dict[str, object]]:
+    """Keep only visible grade items, as displayed by Moodle, with bounded text."""
+
+    if not isinstance(value, dict) or set(value) - {"usergrades", "warnings"}:
+        raise InvalidMoodleResponse("grade_items_shape")
+    user_grades = value.get("usergrades")
+    if not isinstance(user_grades, list) or len(user_grades) != 1:
+        raise InvalidMoodleResponse("grade_items_shape")
+    report = user_grades[0]
+    if not isinstance(report, dict):
+        raise InvalidMoodleResponse("grade_items_shape")
+    if report.get("courseid") != course_id or report.get("userid") != user_id:
+        raise InvalidMoodleResponse("grade_items_owner")
+    raw_items = report.get("gradeitems")
+    if not isinstance(raw_items, list):
+        raise InvalidMoodleResponse("grade_items_shape")
+    items: list[dict[str, object]] = []
+    seen: set[int] = set()
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise InvalidMoodleResponse("grade_items_item_shape")
+        hidden = raw.get("gradeishidden", False)
+        if type(hidden) not in {bool, int}:
+            raise InvalidMoodleResponse("grade_items_item_shape")
+        if hidden:
+            continue
+        item_id = raw.get("id")
+        item_type = raw.get("itemtype")
+        module = raw.get("itemmodule")
+        cmid = raw.get("cmid")
+        graded_at = raw.get("gradedategraded")
+        if (
+            type(item_id) is not int
+            or not 1 <= item_id <= 2_147_483_647
+            or item_id in seen
+            or not isinstance(item_type, str)
+            or _GRADE_ITEM_TYPE.fullmatch(item_type) is None
+            or (module is not None and not isinstance(module, str))
+            or (cmid is not None and (type(cmid) is not int or not 1 <= cmid <= 2_147_483_647))
+            or (graded_at is not None and (type(graded_at) is not int or graded_at < 0))
+        ):
+            raise InvalidMoodleResponse("grade_items_item_shape")
+        if isinstance(module, str) and module and _GRADE_ITEM_MODULE.fullmatch(module) is None:
+            raise InvalidMoodleResponse("grade_items_item_shape")
+        seen.add(item_id)
+        name = " ".join(plain_activity_text(raw.get("itemname")).split())
+        feedback = " ".join(plain_activity_text(raw.get("feedback")).split())
+        items.append(
+            {
+                "id": item_id,
+                "type": item_type,
+                "module": module or None,
+                "cmid": cmid if item_type == "mod" else None,
+                "name": name[:MAX_GRADE_ITEM_NAME] or None,
+                "grade": _grade_item_text(raw.get("gradeformatted")),
+                "range": _grade_item_text(raw.get("rangeformatted")),
+                "percentage": _grade_item_text(raw.get("percentageformatted")),
+                "feedback": feedback[:MAX_GRADE_FEEDBACK] or None,
+                "graded_at": graded_at or None,
+            }
+        )
+        if len(items) > MAX_GRADE_ITEMS_PER_COURSE:
+            raise InvalidMoodleResponse("grade_items_limit")
+    return items
+
+
+def _grade_item_text(value: object) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise InvalidMoodleResponse("grade_items_item_shape")
+    return _course_grade_text(value, reason="grade_items_value")
 
 
 def _is_diario_request_url(value: object) -> bool:
