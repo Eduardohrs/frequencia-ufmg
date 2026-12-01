@@ -14,7 +14,7 @@ ATTENDANCE_STATUSES = {
     "ausente",
     "pendente",
 }
-ATTENDANCE_CALENDAR_STATUSES = {"scheduled", "makeup"}
+ATTENDANCE_CALENDAR_STATUSES = {"scheduled"}
 EDITABLE_CALENDAR_STATUSES = {"scheduled", "cancelled", "holiday", "no_call"}
 
 
