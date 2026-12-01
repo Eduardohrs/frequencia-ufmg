@@ -12,6 +12,7 @@ import '../data/academic_repositories.dart';
 import '../data/course_grade_snapshot.dart';
 import '../data/course_notice_snapshot.dart';
 import '../data/identity_verification_cache.dart';
+import '../data/moodle_inbox_snapshot.dart';
 import '../data/python_overview_repository.dart';
 import '../data/study_plan.dart';
 import '../data/ufmg_sync_schedule.dart';
@@ -39,6 +40,7 @@ class AuthGate extends StatefulWidget {
     this.overviewRepository,
     this.gradeRepositoryFactory,
     this.noticeRepositoryFactory,
+    this.moodleInboxRepositoryFactory,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -67,6 +69,8 @@ class AuthGate extends StatefulWidget {
   final AcademicOverviewRepository? overviewRepository;
   final CourseGradeRepository Function(String userId)? gradeRepositoryFactory;
   final CourseNoticeRepository Function(String userId)? noticeRepositoryFactory;
+  final MoodleInboxRepository Function(String userId)?
+  moodleInboxRepositoryFactory;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -185,6 +189,9 @@ class _AuthGateState extends State<AuthGate> {
             overviewRepository: widget.overviewRepository,
             gradeRepository: widget.gradeRepositoryFactory?.call(user.id),
             noticeRepository: widget.noticeRepositoryFactory?.call(user.id),
+            moodleInboxRepository: widget.moodleInboxRepositoryFactory?.call(
+              user.id,
+            ),
             scheduleReadsEnabled: widget.scheduleReadsEnabled,
             scheduleWritesEnabled: widget.scheduleWritesEnabled,
             sessionWritesEnabled: widget.sessionWritesEnabled,
