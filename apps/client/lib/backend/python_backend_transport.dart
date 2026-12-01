@@ -3105,7 +3105,8 @@ final class PythonBackendTransport
       }
       if (status == 'failed') {
         throw PythonBackendException(
-          value['failure_code'] == 'UFMGReauthenticationRequired'
+          value['failure_code'] == 'UFMGReauthenticationRequired' ||
+                  value['error'] == 'ufmg_reauthentication_required'
               ? PythonBackendError.ufmgReauthenticationRequired
               : PythonBackendError.unavailable,
           requestContext:

@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from credential_lifetime import record_ufmg_session_success
 from sync_timing import Telemetry, _emit, timed_stage
 from ufmg_session_store import UFMGReauthenticationRequired, UFMGSession
 
@@ -95,6 +96,47 @@ class UFMGEnrollmentClient:
         self._timeout_seconds = timeout_seconds
         self._telemetry = telemetry
 
+    def probe(self, token: str) -> None:
+        """Ask SIGA whether the saved LTPA is still accepted, without reading data.
+
+        Only the final URL after redirects is inspected; the enrollment body is
+        never read. Raises ``UFMGReauthenticationRequired`` when SIGA sends the
+        request to the login page and ``UFMGEnrollmentUnavailable`` when UFMG
+        cannot be reached, so callers can tell "rejected" from "unknown".
+        """
+
+        started = perf_counter()
+        status: int | None = None
+        outcome = "failed"
+        request = Request(_ENROLLMENTS_URL, headers={"Cookie": f"LtpaToken2={token}"})
+        try:
+            try:
+                with self._open(request, timeout=self._timeout_seconds) as response:
+                    status = getattr(response, "status", None) or getattr(response, "code", None)
+                    if not _is_enrollment_response(response):
+                        outcome = "reauthentication_required"
+                        raise UFMGReauthenticationRequired("UFMG reauthentication required")
+            except HTTPError as error:
+                status = error.code
+                outcome = "upstream_error"
+                raise UFMGEnrollmentUnavailable("http_error", upstream_status=error.code) from None
+            except OSError as error:
+                outcome = "network_error"
+                raise UFMGEnrollmentUnavailable(_transport_reason(error)) from None
+            outcome = "succeeded"
+        finally:
+            _emit(
+                self._telemetry,
+                "siga_session_probe_completed",
+                {
+                    "host": "sistemas.ufmg.br",
+                    "path": "/siga-ws/seam/resource/rest/WsMatriculas",
+                    "status_code": status,
+                    "outcome": outcome,
+                    "duration_ms": round((perf_counter() - started) * 1_000, 3),
+                },
+            )
+
     def fetch(self, token: str) -> list[dict[str, object]]:
         started = perf_counter()
         status: int | None = None
@@ -119,9 +161,7 @@ class UFMGEnrollmentClient:
                 status = error.code
                 outcome = "upstream_error"
                 reason = "http_error"
-                raise UFMGEnrollmentUnavailable(
-                    "http_error", upstream_status=error.code
-                ) from None
+                raise UFMGEnrollmentUnavailable("http_error", upstream_status=error.code) from None
             except OSError as error:
                 outcome = "network_error"
                 reason = _transport_reason(error)
@@ -192,26 +232,27 @@ class UFMGCourseImportService:
         except UFMGReauthenticationRequired:
             self._sessions.delete(user_id)
             raise
+        record_ufmg_session_success(self._sessions, user_id, session, now=now)
         return self.import_enrollments(imported)
 
     def import_enrollments(self, imported: list[dict[str, object]]) -> dict[str, int]:
         """Reconcile one already validated enrollment snapshot."""
 
         unique = {str(course["code"]): course for course in imported}
-        existing_by_code = {
-            str(course["code"]): course for course in self._courses.list_courses()
-        }
+        existing_by_code = {str(course["code"]): course for course in self._courses.list_courses()}
         timestamp = self._clock().astimezone(UTC).isoformat().replace("+00:00", "Z")
         created = 0
         for code, course in sorted(unique.items()):
             existing = existing_by_code.get(code)
             if existing is not None:
                 if existing["workload"] == 1 and course["workload"] != 1:
-                    self._courses.save_course({
-                        **existing,
-                        "workload": course["workload"],
-                        "updated_at": timestamp,
-                    })
+                    self._courses.save_course(
+                        {
+                            **existing,
+                            "workload": course["workload"],
+                            "updated_at": timestamp,
+                        }
+                    )
                 continue
             term = str(course["term"])
             self._courses.save_course(

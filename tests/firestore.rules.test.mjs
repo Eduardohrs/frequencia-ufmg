@@ -725,3 +725,83 @@ test("personal course names are optional, validated and owner-isolated", async (
   await assertSucceeds(setDoc(own, course()));
   await assertSucceeds(setDoc(own, course({nickname: "POO", modality: "in_person", attendancePolicy: "required"})));
 });
+
+describe("credential lifetime evidence", () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const statePath = (userId, credential = "ufmg_session") =>
+    `users/${userId}/credentialState/${credential}`;
+  const eventPath = (userId, eventId = "0123456789abcdef") =>
+    `users/${userId}/credentialLifetimeEvents/${eventId}`;
+  const state = (overrides = {}) => ({
+    schemaVersion: 1,
+    firstSeenAt: nowSeconds() - 3600,
+    lastSuccessAt: nowSeconds(),
+    ...overrides,
+  });
+  const lifetimeEvent = (overrides = {}) => ({
+    schemaVersion: 1,
+    credentialType: "ufmg_session",
+    event: "rejected",
+    firstSeenAt: nowSeconds() - 104490,
+    observedAt: nowSeconds(),
+    ageSeconds: 104490,
+    lastSuccessAt: null,
+    expiresAt: Timestamp.fromDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)),
+    ...overrides,
+  });
+
+  test("owner keeps one secret-free state per credential", async () => {
+    const db = dbFor("alice");
+    await assertSucceeds(setDoc(doc(db, statePath("alice")), state()));
+    await assertSucceeds(setDoc(doc(db, statePath("alice", "moodle_token")), state()));
+    await assertSucceeds(getDoc(doc(db, statePath("alice"))));
+    for (const data of [
+      state({ token: "secret" }),
+      state({ schemaVersion: 2 }),
+      state({ lastSuccessAt: nowSeconds() + 3600 }),
+      state({ firstSeenAt: nowSeconds() + 60, lastSuccessAt: nowSeconds() }),
+      withoutField(state(), "firstSeenAt"),
+    ]) {
+      await assertFails(setDoc(doc(db, statePath("alice")), data));
+    }
+    await assertFails(setDoc(doc(db, statePath("alice", "password")), state()));
+    await assertFails(getDoc(doc(dbFor("bob"), statePath("alice"))));
+    await assertFails(setDoc(doc(anonymousDb(), statePath("alice")), state()));
+  });
+
+  test("owner appends bounded, expiring events that cannot be edited", async () => {
+    const db = dbFor("alice");
+    const path = eventPath("alice");
+    await assertSucceeds(setDoc(doc(db, path), lifetimeEvent()));
+    await assertSucceeds(setDoc(doc(db, eventPath("alice", "moodle-renewed-1")), lifetimeEvent({
+      credentialType: "moodle_token", event: "renewed", firstSeenAt: null, ageSeconds: null,
+      lastSuccessAt: nowSeconds() - 60,
+    })));
+    await assertSucceeds(getDocs(collection(db, "users/alice/credentialLifetimeEvents")));
+    await assertFails(updateDoc(doc(db, path), { event: "renewed" }));
+    await assertFails(deleteDoc(doc(db, path)));
+    await assertFails(getDoc(doc(dbFor("bob"), path)));
+
+    const expired = eventPath("alice", "expired-event-1");
+    await seed(expired, lifetimeEvent({ expiresAt: Timestamp.fromDate(new Date("2026-01-01T00:00:00Z")) }));
+    await assertSucceeds(deleteDoc(doc(db, expired)));
+  });
+
+  test("rejects malformed, secret-bearing and over-retained events", async () => {
+    const db = dbFor("alice");
+    const invalid = [
+      lifetimeEvent({ credentialType: "password" }),
+      lifetimeEvent({ event: "stolen" }),
+      lifetimeEvent({ ageSeconds: -1 }),
+      lifetimeEvent({ observedAt: nowSeconds() - 3 * 86400 }),
+      lifetimeEvent({ expiresAt: Timestamp.fromDate(new Date(Date.now() + 32 * 24 * 60 * 60 * 1000)) }),
+      lifetimeEvent({ expiresAt: Timestamp.fromDate(new Date(Date.now() - 1000)) }),
+      { ...lifetimeEvent(), token: "secret" },
+      withoutField(lifetimeEvent(), "lastSuccessAt"),
+    ];
+    for (const [index, data] of invalid.entries()) {
+      await assertFails(setDoc(doc(db, eventPath("alice", `invalid-event-${index}`)), data));
+    }
+    await assertFails(setDoc(doc(db, eventPath("alice", "bad id!")), lifetimeEvent()));
+  });
+});
