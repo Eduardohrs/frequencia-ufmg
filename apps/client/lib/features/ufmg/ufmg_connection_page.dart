@@ -1,5 +1,6 @@
 import 'academic_sync_feedback.dart';
 import 'schedule_pendency_review_dialog.dart';
+import '../../data/ufmg_credential_vault.dart';
 import '../../design/course_visuals.dart';
 import '../../data/material_scope_cache.dart';
 import '../../observability/operation_diagnostics.dart';
@@ -25,6 +26,19 @@ import 'material_cache_card.dart';
 import 'academic_sync_controller.dart';
 
 enum UFMGView { account, materials, savedFiles }
+
+/// Consent text shown next to the opt-in for the device-only password.
+const rememberPasswordConsent =
+    'Opcional. Sua senha da MinhaUFMG fica guardada só neste aparelho, '
+    'cifrada com uma chave do Android (Keystore) que não pode ser copiada '
+    'para fora dele. Ela nunca é salva nos nossos servidores nem aparece em '
+    'registros.\n'
+    'Quando a sessão da UFMG expirar, o app envia a senha ao nosso servidor '
+    'apenas para refazer o login na UFMG — como quando você digita — e ela é '
+    'descartada em seguida.\n'
+    'Quem tiver acesso a este celular desbloqueado poderá usar o app já '
+    'conectado. Você pode apagar a senha quando quiser em Ajustes › Conta '
+    'acadêmica UFMG › Esquecer senha.';
 
 class UFMGConnectionPage extends StatefulWidget {
   const UFMGConnectionPage({
@@ -85,6 +99,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   bool _loading = true;
   bool _busy = false;
   bool _forceSync = false;
+  bool _rememberPassword = false;
+  bool _hasSavedPassword = false;
   bool _reviewingSyncResult = false;
   bool _showReconnectForm = false;
   String? _error;
@@ -234,6 +250,59 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     _materialFileCache =
         widget.materialFileCache ?? createMaterialFileCache(widget.userId);
     _load();
+    unawaited(_loadSavedPasswordState());
+  }
+
+  Future<void> _loadSavedPasswordState() async {
+    final vault = ufmgCredentialVault;
+    if (!vault.isSupported) return;
+    try {
+      final saved = await vault.read();
+      if (mounted) {
+        setState(() {
+          _hasSavedPassword = saved != null;
+          _rememberPassword = saved != null;
+        });
+      }
+    } catch (_) {
+      // A broken keystore entry only disables the optional feature.
+    }
+  }
+
+  Future<void> _rememberOrForgetPassword(
+    String username,
+    String password,
+  ) async {
+    final vault = ufmgCredentialVault;
+    if (!vault.isSupported) return;
+    try {
+      if (_rememberPassword) {
+        await vault.save(username: username, password: password);
+      } else if (_hasSavedPassword) {
+        await vault.forget();
+      }
+      if (mounted) setState(() => _hasSavedPassword = _rememberPassword);
+    } catch (_) {
+      _logInteraction('ufmg_device_password_store_failed');
+    }
+  }
+
+  Future<void> _forgetSavedPassword() async {
+    _logInteraction('ufmg_device_password_forget');
+    try {
+      await ufmgCredentialVault.forget();
+    } catch (_) {
+      _logInteraction('ufmg_device_password_store_failed');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _hasSavedPassword = false;
+      _rememberPassword = false;
+    });
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Senha apagada deste celular.')),
+    );
   }
 
   @override
@@ -1451,15 +1520,16 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       _busy = true;
       _error = null;
     });
+    final username = _username.text.trim();
+    final password = _password.text;
     try {
       final status = await runAuditedOperation(
         logger: widget.logger,
         operation: AuditedOperation.ufmgSessionConnect,
-        action: () => widget.gateway.connectUFMG(
-          username: _username.text.trim(),
-          password: _password.text,
-        ),
+        action: () =>
+            widget.gateway.connectUFMG(username: username, password: password),
       );
+      if (status.connected) await _rememberOrForgetPassword(username, password);
       TextInput.finishAutofillContext(shouldSave: true);
       _username.clear();
       if (mounted) {
@@ -1520,6 +1590,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         operation: AuditedOperation.ufmgSessionDisconnect,
         action: widget.gateway.disconnectUFMG,
       );
+      if (_hasSavedPassword) await _forgetSavedPassword();
       if (mounted) setState(() => _status = status);
     } catch (error) {
       if (mounted) setState(() => _error = _messageFor(error));
@@ -2648,6 +2719,16 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
                   },
           ),
 
+        if (_hasSavedPassword)
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              key: const Key('ufmg-forget-password'),
+              onPressed: _busy ? null : _forgetSavedPassword,
+              icon: const Icon(Icons.key_off_outlined),
+              label: const Text('Esquecer senha'),
+            ),
+          ),
         SizedBox(
           width: double.infinity,
           child: TextButton.icon(
@@ -2811,6 +2892,25 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
                   ? 'Informe sua senha da UFMG.'
                   : null,
             ),
+            if (ufmgCredentialVault.isSupported)
+              CheckboxListTile(
+                key: const Key('ufmg-remember-password'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _rememberPassword,
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        _logInteraction(
+                          value == true
+                              ? 'ufmg_device_password_opt_in'
+                              : 'ufmg_device_password_opt_out',
+                        );
+                        setState(() => _rememberPassword = value ?? false);
+                      },
+                title: const Text('Lembrar minha senha neste celular'),
+                subtitle: const Text(rememberPasswordConsent),
+              ),
             const SizedBox(height: 20),
             FilledButton.icon(
               key: const Key('ufmg-connect'),

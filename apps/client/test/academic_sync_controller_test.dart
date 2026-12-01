@@ -782,6 +782,91 @@ void main() {
       await gateway.updates.close();
     },
   );
+
+  test(
+    'silently reconnects once and repeats the sync with a new operation',
+    () async {
+      final gateway = _ReauthThenOkGateway();
+      var reconnects = 0;
+      var next = 0;
+      final controller = AcademicSyncController(
+        gateway: gateway,
+        logger: _Logger(),
+        idGenerator: () => 'sync-retry${next++}',
+        silentReconnect: () async {
+          reconnects++;
+          return true;
+        },
+      );
+      await controller.start();
+      expect(reconnects, 1);
+      expect(gateway.ids, ['sync-retry0', 'sync-retry1']);
+      expect(controller.error, isNull);
+      controller.dispose();
+      await gateway.updates.close();
+    },
+  );
+
+  test(
+    'keeps the reconnect error when silent login is unavailable or fails',
+    () async {
+      for (final reconnect in <Future<bool> Function()?>[
+        null,
+        () async => false,
+      ]) {
+        final gateway = _ReauthThenOkGateway();
+        final controller = AcademicSyncController(
+          gateway: gateway,
+          logger: _Logger(),
+          silentReconnect: reconnect,
+        );
+        await expectLater(
+          controller.start(),
+          throwsA(isA<PythonBackendException>()),
+        );
+        expect(gateway.ids, hasLength(1));
+        controller.dispose();
+        await gateway.updates.close();
+      }
+      final other = _ReauthThenOkGateway(
+        firstError: PythonBackendError.unavailable,
+      );
+      var called = false;
+      final controller = AcademicSyncController(
+        gateway: other,
+        logger: _Logger(),
+        silentReconnect: () async => called = true,
+      );
+      await expectLater(
+        controller.start(),
+        throwsA(isA<PythonBackendException>()),
+      );
+      expect(called, isFalse);
+      controller.dispose();
+      await other.updates.close();
+    },
+  );
+}
+
+class _ReauthThenOkGateway extends ProgressGateway {
+  _ReauthThenOkGateway({
+    this.firstError = PythonBackendError.ufmgReauthenticationRequired,
+  });
+
+  final PythonBackendError firstError;
+  final ids = <String>[];
+
+  @override
+  Future<PythonUnifiedAcademicSyncResult> syncWithProgress(
+    String id, {
+    bool force = false,
+    void Function(int attempt, String status)? onPoll,
+    void Function(int attempt, String code)? onPollFailure,
+  }) async {
+    ids.add(id);
+    if (ids.length == 1) throw PythonBackendException(firstError);
+    return syncResult();
+  }
 }
 
 class _Logger implements AppLogger {
