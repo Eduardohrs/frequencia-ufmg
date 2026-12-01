@@ -4,6 +4,7 @@ import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:frequencia_ufmg/data/material_scope_cache.dart';
+import 'package:frequencia_ufmg/data/material_preparation_failure_cache.dart';
 import 'package:frequencia_ufmg/observability/firestore_app_logger.dart';
 import 'package:frequencia_ufmg/observability/operational_log_store.dart';
 import 'dart:async';
@@ -3395,7 +3396,10 @@ void main() {
     await tester.tap(retry);
     await tester.pumpAndSettle();
 
-    expect(find.text('Não foi possível repetir o download.'), findsOneWidget);
+    expect(
+      find.text('"Cronograma.pdf" não está mais disponível no Moodle.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('shows non-blocking preparation progress during a batch', (
@@ -3797,7 +3801,7 @@ void main() {
     await tester.tap(find.byKey(const Key('moodle-material-open-102')));
     await tester.pumpAndSettle();
     expect(
-      find.text('Sincronize o Moodle novamente para baixar "Cronograma".'),
+      find.text('Reconecte a conta UFMG para baixar "Cronograma".'),
       findsOneWidget,
     );
     await tester.pump(const Duration(seconds: 5));
@@ -3805,6 +3809,14 @@ void main() {
     gateway
       ..materialFilesError = null
       ..materialFiles = [];
+    await tester.tap(find.byKey(const Key('moodle-material-open-102')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('"Cronograma" não está mais disponível no Moodle.'),
+      findsOneWidget,
+    );
+    gateway.materialFilesError = StateError('unexpected');
+    await tester.pump(const Duration(seconds: 5));
     await tester.tap(find.byKey(const Key('moodle-material-open-102')));
     await tester.pumpAndSettle();
     expect(
@@ -4045,6 +4057,375 @@ void main() {
     },
   );
 
+  Future<_Gateway> catalogGateway({bool twoDisciplines = false}) async {
+    final gateway = _Gateway(
+      status: const PythonUFMGSessionStatus(
+        connected: true,
+        reauthenticationRequired: false,
+      ),
+    );
+    final original = await gateway.discoverMoodleContent();
+    gateway.materialCatalog = PythonMoodleContentDiscovery(
+      candidateTotal: original.candidateTotal + (twoDisciplines ? 1 : 0),
+      metaturmaCandidateTotal: original.metaturmaCandidateTotal,
+      courses: [
+        ...original.courses.where(
+          (c) => c.status != PythonMoodleContentStatus.empty,
+        ),
+        if (twoDisciplines)
+          PythonMoodleCourseContent(
+            courseId: 'mat001',
+            courseCode: 'MAT001',
+            term: '2026-2',
+            moodleCourseId: '4953',
+            status: PythonMoodleContentStatus.found,
+            candidates: [
+              PythonMoodleContentCandidate(
+                sourceId: '201',
+                moodleCourseId: '4953',
+                kind: 'file',
+                title: 'Slides',
+                url: Uri.parse(
+                  'https://virtual.ufmg.br/20262/mod/resource/view.php?id=201',
+                ),
+                relevance: 'other',
+                origin: PythonMoodleContentOrigin.canonical,
+              ),
+            ],
+          ),
+      ],
+    );
+    return gateway;
+  }
+
+  MaterialPreparationFailureRecord preparationRecord(
+    String sourceId,
+    String name, {
+    String courseId = '3701',
+    String code = 'unavailable',
+  }) => MaterialPreparationFailureRecord(
+    materialId: '2026-2/$courseId/$sourceId',
+    materialName: name,
+    term: '2026-2',
+    moodleCourseId: courseId,
+    sourceId: sourceId,
+    courseCode: 'DCC203',
+    code: code,
+    at: '2026-11-30T10:00:00.000Z',
+  );
+
+  testWidgets(
+    'offline batch keeps every failed file with its cause in one write and one event',
+    (tester) async {
+      final gateway = await catalogGateway(twoDisciplines: true)
+        ..materialFilesError = const PythonBackendException(
+          PythonBackendError.unavailable,
+        );
+      final logger = _Logger();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(
+            view: UFMGView.materials,
+            gateway: gateway,
+            logger: logger,
+            userId: 'user-1',
+            materialFileCache: _BackgroundMaterialCache(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final global = find.byKey(const Key('moodle-download-all'));
+      await tester.ensureVisible(global);
+      await tester.tap(global);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Baixar'));
+      await tester.pumpAndSettle();
+
+      final stored = await MaterialPreparationFailureCache().read('user-1');
+      expect(stored.map((record) => record.materialName).toSet(), {
+        'Cronograma',
+        'Slides',
+      });
+      expect(stored.every((record) => record.code == 'unavailable'), isTrue);
+      expect(find.text('Falhou: sem conexão com a UFMG'), findsNWidgets(2));
+      final events = [
+        for (var i = 0; i < logger.events.length; i++)
+          if (logger.events[i] == 'moodle_material_preparation_failed')
+            logger.parameters[i],
+      ];
+      expect(events, hasLength(1));
+      expect(events.single?['material_count'], 2);
+      expect(events.single?['failure_reason'], 'network');
+    },
+  );
+
+  testWidgets(
+    'a batch that cannot start in background still records each file',
+    (tester) async {
+      final gateway = await catalogGateway();
+      final start = Completer<void>();
+      final cache = _BackgroundMaterialCache()..preparationStart = start;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(
+            view: UFMGView.materials,
+            gateway: gateway,
+            logger: _Logger(),
+            userId: 'user-1',
+            materialFileCache: cache,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final global = find.byKey(const Key('moodle-download-all'));
+      await tester.ensureVisible(global);
+      await tester.tap(global);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Baixar'));
+      await tester.pump();
+      start.completeError(PlatformException(code: 'foreground_denied'));
+      await tester.pumpAndSettle();
+      final stored = await MaterialPreparationFailureCache().read('user-1');
+      expect(stored.single.code, 'foreground_denied');
+    },
+  );
+
+  testWidgets(
+    'Avisos retry reruns every retryable failure of the scope once, as a batch',
+    (tester) async {
+      await MaterialPreparationFailureCache().recordAll('user-1', [
+        preparationRecord('102', 'Cronograma'),
+      ]);
+      final gateway = await catalogGateway(twoDisciplines: true)
+        ..materialFiles = [_materialFile('Slides.pdf', 5)];
+      final cache = _BackgroundMaterialCache()
+        ..progress.addAll(const [
+          MaterialDownloadProgress(
+            id: '2026-2/4953/201/Slides.pdf',
+            name: 'Slides.pdf',
+            state: MaterialDownloadState.failed,
+            downloaded: 0,
+            total: 5,
+            failureCode: 'io_failure',
+          ),
+          MaterialDownloadProgress(
+            id: '2026-2/4953/201/Antigo.pdf',
+            name: 'Antigo.pdf',
+            state: MaterialDownloadState.failed,
+            downloaded: 0,
+            total: 5,
+            failureCode: 'upstream_404',
+          ),
+        ]);
+      final logger = _Logger();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(
+            view: UFMGView.materials,
+            gateway: gateway,
+            logger: logger,
+            userId: 'user-1',
+            materialFileCache: cache,
+            retryFailedOnLoad: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // Cronograma: re-prepared (first file); Slides.pdf: same file again.
+      expect(cache.queued.map((download) => download.name), [
+        'Slides.pdf',
+        'Slides.pdf',
+      ]);
+      expect(gateway.materialFileRequests, hasLength(2));
+      expect(find.text('2 arquivos voltaram para a fila.'), findsOneWidget);
+      expect(logger.actions, contains('moodle_material_retry_all'));
+      // The file removed from Moodle stays listed, without a retry.
+      expect(find.text('Não está mais disponível no Moodle'), findsOneWidget);
+      expect(
+        find.byKey(
+          const Key('material-download-retry-2026-2/4953/201/Antigo.pdf'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.byKey(
+          const Key('material-download-dismiss-2026-2/4953/201/Antigo.pdf'),
+        ),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(await MaterialPreparationFailureCache().read('user-1'), isEmpty);
+    },
+  );
+
+  for (final (error, message) in [
+    (
+      const PythonBackendException(PythonBackendError.timeout),
+      'Sem conexão com a UFMG. Tente novamente quando estiver online.',
+    ),
+    (
+      const PythonBackendException(
+        PythonBackendError.moodleAuthorizationRequired,
+      ),
+      'Reconecte a conta UFMG para baixar os arquivos.',
+    ),
+    (StateError('unexpected'), 'Não foi possível repetir os downloads.'),
+  ]) {
+    testWidgets(
+      'Avisos retry that fails again explains why once and keeps the cause: $message',
+      (tester) async {
+        await MaterialPreparationFailureCache().recordAll('user-1', [
+          preparationRecord('102', 'Cronograma'),
+        ]);
+        final gateway = await catalogGateway()
+          ..materialFilesError = error;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: UFMGConnectionPage(
+              view: UFMGView.materials,
+              gateway: gateway,
+              logger: _Logger(),
+              userId: 'user-1',
+              materialFileCache: _BackgroundMaterialCache(),
+              retryFailedOnLoad: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(message), findsOneWidget);
+        final stored = await MaterialPreparationFailureCache().read('user-1');
+        expect(
+          stored.single.code,
+          error is PythonBackendException ? error.code.name : 'StateError',
+        );
+      },
+    );
+  }
+
+  testWidgets('Avisos retry reports partial success and a single file', (
+    tester,
+  ) async {
+    await MaterialPreparationFailureCache().recordAll('user-1', [
+      preparationRecord('102', 'Cronograma'),
+      preparationRecord('999', 'Removido'),
+    ]);
+    final gateway = await catalogGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UFMGConnectionPage(
+          view: UFMGView.materials,
+          gateway: gateway,
+          logger: _Logger(),
+          userId: 'user-1',
+          materialFileCache: _BackgroundMaterialCache(),
+          retryFailedOnLoad: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 de 2 arquivos voltaram para a fila.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await MaterialPreparationFailureCache().clear('user-1');
+    await MaterialPreparationFailureCache().recordAll('user-1', [
+      preparationRecord('102', 'Cronograma'),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UFMGConnectionPage(
+          view: UFMGView.materials,
+          gateway: gateway,
+          logger: _Logger(),
+          userId: 'user-1',
+          materialFileCache: _BackgroundMaterialCache(),
+          retryFailedOnLoad: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 arquivo voltou para a fila.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Avisos retry with nothing retryable stays silent', (
+    tester,
+  ) async {
+    await MaterialPreparationFailureCache().recordAll('user-1', [
+      preparationRecord('102', 'Cronograma', code: 'no_files'),
+    ]);
+    final logger = _Logger();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UFMGConnectionPage(
+          view: UFMGView.materials,
+          gateway: await catalogGateway(),
+          logger: logger,
+          userId: 'user-1',
+          materialFileCache: _BackgroundMaterialCache(),
+          retryFailedOnLoad: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(logger.actions, isNot(contains('moodle_material_retry_all')));
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets(
+    'retrying while the catalog is offline reports the network, not a generic failure',
+    (tester) async {
+      await MaterialPreparationFailureCache().recordAll('user-1', [
+        preparationRecord('102', 'Cronograma'),
+      ]);
+      final gateway = await catalogGateway()
+        ..materialCatalogError = const PythonBackendException(
+          PythonBackendError.unavailable,
+        );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UFMGConnectionPage(
+            view: UFMGView.materials,
+            gateway: gateway,
+            logger: _Logger(),
+            userId: 'user-1',
+            materialFileCache: _BackgroundMaterialCache(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final retry = find.byKey(
+        const Key('material-download-retry-2026-2/3701/102'),
+      );
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Sem conexão com a UFMG para baixar "Cronograma". '
+          'Tente novamente quando estiver online.',
+        ),
+        findsOneWidget,
+      );
+      expect(gateway.materialFileRequests, isEmpty);
+      // The failed catalog read is retried with a fresh state.
+      gateway.materialCatalogError = null;
+      await tester.tap(
+        find.text('Não foi possível ler o catálogo. Tentar novamente'),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(gateway.materialFileRequests, hasLength(1));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets('does not launch a late Moodle file response after disposal', (
     tester,
   ) async {
@@ -4129,6 +4510,7 @@ void main() {
             ),
           ),
           logger: logger,
+          userId: 'user-1',
           openExternalUri: (_) async => false,
         ),
       ),
@@ -4144,10 +4526,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Não foi possível preparar "Plano de ensino" para download.'),
+      find.text('Não foi possível abrir "Plano de ensino" no Moodle.'),
       findsOneWidget,
     );
     expect(logger.events, contains('moodle_material_open_failed'));
+    // A link is not a transfer: nothing is kept as a failed download.
+    expect(
+      logger.events,
+      isNot(contains('moodle_material_preparation_failed')),
+    );
   });
 
   testWidgets('uses the platform launcher for Moodle materials by default', (

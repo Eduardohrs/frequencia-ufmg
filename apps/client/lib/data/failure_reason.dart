@@ -1,5 +1,6 @@
 import '../backend/python_backend_transport.dart';
 import '../observability/error_log_details.dart';
+import 'material_download_failure.dart';
 
 /// What the user can do about a failed read, preparation or transfer.
 enum FailureReason {
@@ -19,11 +20,21 @@ enum FailureReason {
 /// Raised when a Moodle module no longer lists any file.
 const materialHasNoFiles = 'moodle_material_has_no_files';
 
+/// Raised when a retried file is no longer listed by its Moodle module.
+const materialFileMissing = 'moodle_material_file_missing';
+
+/// Raised when a retried material is no longer in the Moodle catalog.
+const materialNotInCatalog = 'moodle_material_not_in_catalog';
+
 /// Stable code persisted for a failed material preparation. Only enum names
 /// and fixed identifiers are kept — never messages, URLs or tokens.
 String materialFailureCode(Object error) {
   if (error is PythonBackendException) return error.code.name;
-  if (error is StateError && error.message == materialHasNoFiles) {
+  if (error is MaterialPreparationFailure) return error.causeCode;
+  if (error is StateError &&
+      (error.message == materialHasNoFiles ||
+          error.message == materialFileMissing ||
+          error.message == materialNotInCatalog)) {
     return 'no_files';
   }
   final details = ErrorLogDetails.from(error);

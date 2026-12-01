@@ -14,8 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../backend/python_backend_transport.dart';
 import '../../data/material_file_cache.dart';
 import '../../data/material_download_failure.dart';
+import '../../data/failure_reason.dart';
 import '../../data/material_preparation_failure_cache.dart';
-import '../../observability/error_log_details.dart';
 import '../../data/material_file_cache_factory.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../design/app_feedback.dart';
@@ -59,6 +59,7 @@ class UFMGConnectionPage extends StatefulWidget {
     this.onOpenCalendar,
     this.onConnected,
     this.reviewSyncResultOnLoad = false,
+    this.retryFailedOnLoad = false,
     super.key,
   }) : assert(view != UFMGView.savedFiles || materialCourseId == null);
 
@@ -84,6 +85,10 @@ class UFMGConnectionPage extends StatefulWidget {
   /// P0-2: quando aberto a partir de "Ver resultado", apresenta o resultado
   /// real da sincronização ao carregar, em vez de cair no formulário de login.
   final bool reviewSyncResultOnLoad;
+
+  /// Opened from Avisos' batch retry: retries every failed file of this
+  /// scope once the catalog is loaded.
+  final bool retryFailedOnLoad;
 
   bool get isMaterialScope => materialCourseId != null;
 
@@ -118,6 +123,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   List<CachedMaterialFile> _cachedMaterials = const [];
   Set<String> _materialPrefixes = {};
   bool _materialCatalogFailed = false;
+  Object? _materialCatalogError;
   bool _cacheReadFailed = false;
   late final _scopeCache = widget.materialScopeCache ?? MaterialScopeCache();
   bool _ownsScopedFile(String id) => _materialPrefixes.any(id.startsWith);
@@ -323,6 +329,9 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     if (widget.savedFilesOnly || widget.isMaterialView) {
       await _loadSupplementaryData();
       if (mounted) setState(() => _loading = false);
+      if (mounted && widget.retryFailedOnLoad && widget.isMaterialView) {
+        await _retryAllFailedMaterials();
+      }
       return;
     }
     final supplementary = _loadSupplementaryData();
@@ -372,27 +381,45 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     PythonMoodleCourseContent course,
     PythonMoodleContentCandidate candidate,
     Object error,
+  ) => _recordPreparationFailures([
+    (course: course, candidate: candidate, error: error),
+  ]);
+
+  /// Persists a whole batch at once and logs one aggregate event, so a batch
+  /// that fails offline neither races on storage nor floods telemetry.
+  Future<void> _recordPreparationFailures(
+    List<
+      ({
+        PythonMoodleCourseContent course,
+        PythonMoodleContentCandidate candidate,
+        Object error,
+      })
+    >
+    failures,
   ) async {
     final user = widget.userId;
-    if (user == null) return;
-    final materialId = _materialOperationId(course, candidate);
-    final details = ErrorLogDetails.from(error);
-    final record = MaterialPreparationFailureRecord(
-      materialId: materialId,
-      materialName: candidate.title,
-      term: course.term,
-      moodleCourseId: candidate.moodleCourseId,
-      sourceId: candidate.sourceId,
-      courseCode: course.courseCode,
-      code: details.code ?? details.type,
-      at: DateTime.now().toUtc().toIso8601String(),
-    );
+    if (user == null || failures.isEmpty) return;
+    final at = DateTime.now().toUtc().toIso8601String();
+    final records = [
+      for (final failure in failures)
+        MaterialPreparationFailureRecord(
+          materialId: _materialOperationId(failure.course, failure.candidate),
+          materialName: failure.candidate.title,
+          term: failure.course.term,
+          moodleCourseId: failure.candidate.moodleCourseId,
+          sourceId: failure.candidate.sourceId,
+          courseCode: failure.course.courseCode,
+          code: materialFailureCode(failure.error),
+          at: at,
+        ),
+    ];
+    final ids = {for (final record in records) record.materialId};
     final next = [
-      ..._preparationFailures.where((item) => item.materialId != materialId),
-      record,
+      ..._preparationFailures.where((item) => !ids.contains(item.materialId)),
+      ...records,
     ];
     try {
-      await _preparationCache.record(user, record);
+      await _preparationCache.recordAll(user, records);
     } catch (_) {
       // Sem persistência, a falha segue visível apenas nesta sessão.
     }
@@ -402,9 +429,11 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           .logEvent(
             'moodle_material_preparation_failed',
             parameters: {
-              'failure_code': record.code,
+              'failure_code': records.first.code,
+              'failure_reason': failureReasonForCode(records.first.code).name,
               'stage': 'prepare',
-              'course_code': course.courseCode,
+              'course_code': records.first.courseCode,
+              'material_count': records.length,
             },
           )
           .catchError((_) {}),
@@ -427,21 +456,17 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     }
   }
 
-  String _materialOpenErrorMessage(Object error, String name) {
-    if (error is PythonBackendException) {
-      if (error.code == PythonBackendError.moodleAuthorizationRequired ||
-          error.code == PythonBackendError.ufmgReauthenticationRequired) {
-        return 'Sincronize o Moodle novamente para baixar "$name".';
-      }
-      if (error.code == PythonBackendError.unavailable ||
-          error.code == PythonBackendError.timeout ||
-          error.code == PythonBackendError.ufmgUnavailable) {
-        return 'Sem conexão com a UFMG para baixar "$name". '
-            'Tente novamente quando estiver online.';
-      }
-    }
-    return 'Não foi possível preparar "$name" para download.';
-  }
+  String _materialOpenErrorMessage(Object error, String name) =>
+      switch (failureReasonOf(error)) {
+        FailureReason.authentication =>
+          'Reconecte a conta UFMG para baixar "$name".',
+        FailureReason.network =>
+          'Sem conexão com a UFMG para baixar "$name". '
+              'Tente novamente quando estiver online.',
+        FailureReason.absent => '"$name" não está mais disponível no Moodle.',
+        FailureReason.other =>
+          'Não foi possível preparar "$name" para download.',
+      };
 
   Future<void> _loadMaterialDownloadProgress({bool pollAgain = false}) async {
     if (_materialFileCache case final BackgroundMaterialDownloadQueue queue) {
@@ -529,6 +554,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   }
 
   Future<void> _loadMaterialCatalog() async {
+    _materialCatalogError = null;
     if (mounted) setState(() => _materialCatalogFailed = false);
     try {
       final catalog = await runAuditedOperation(
@@ -563,7 +589,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           ),
         );
       }
-    } catch (_) {
+    } catch (error) {
+      _materialCatalogError = error;
       if (mounted) setState(() => _materialCatalogFailed = true);
     }
   }
@@ -603,12 +630,18 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       );
     } catch (error) {
       if (!mounted) return;
+      final isFile = candidate.kind == 'file';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_materialOpenErrorMessage(error, candidate.title)),
+          content: Text(
+            isFile
+                ? _materialOpenErrorMessage(error, candidate.title)
+                : 'Não foi possível abrir "${candidate.title}" no Moodle.',
+          ),
         ),
       );
-      await _recordPreparationFailure(course, candidate, error);
+      // Only a file download is a pending transfer worth retrying later.
+      if (isFile) await _recordPreparationFailure(course, candidate, error);
     } finally {
       _materialDownloadsInFlight.remove(operationId);
       if (mounted) setState(() {});
@@ -981,7 +1014,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       courseId: candidate.moodleCourseId,
       sourceId: candidate.sourceId,
     );
-    if (files.isEmpty) throw StateError('moodle_material_has_no_files');
+    if (files.isEmpty) throw StateError(materialHasNoFiles);
     if (files.length == 1) return files.single;
     if (!mounted) return null;
     final selected = await showModalBottomSheet<PythonMoodleMaterialFile>(
@@ -1156,7 +1189,15 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           }
         },
       );
-    } catch (_) {
+    } catch (error) {
+      await _recordPreparationFailures([
+        for (final material in materials)
+          (
+            course: material.course,
+            candidate: material.candidate,
+            error: error,
+          ),
+      ]);
       if (!mounted) return;
       setState(() {
         _materialBatchRunning = false;
@@ -1205,6 +1246,14 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
             PythonMoodleContentCandidate candidate,
           })
         >[];
+    final failureCauses =
+        <
+          ({
+            PythonMoodleCourseContent course,
+            PythonMoodleContentCandidate candidate,
+            Object error,
+          })
+        >[];
     final prepared =
         <
           ({
@@ -1229,7 +1278,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
                   sourceId: material.candidate.sourceId,
                 );
                 if (files.isEmpty) {
-                  throw StateError('moodle_material_has_no_files');
+                  throw StateError(materialHasNoFiles);
                 }
                 return files;
               } catch (error, stackTrace) {
@@ -1255,8 +1304,13 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
               file: file,
             ));
           }
-        } catch (_) {
+        } catch (error) {
           failures.add(material);
+          failureCauses.add((
+            course: material.course,
+            candidate: material.candidate,
+            error: error,
+          ));
           if (mounted) setState(() => _materialBatchFailed++);
         } finally {
           _materialDownloadsInFlight.remove(
@@ -1276,7 +1330,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           item.file,
           announce: false,
         );
-      } catch (_) {
+      } catch (error) {
         final material = (course: item.course, candidate: item.candidate);
         if (!failures.any(
           (failure) =>
@@ -1286,10 +1340,16 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
               failure.candidate.sourceId == material.candidate.sourceId,
         )) {
           failures.add(material);
+          failureCauses.add((
+            course: item.course,
+            candidate: item.candidate,
+            error: error,
+          ));
           if (mounted) setState(() => _materialBatchFailed++);
         }
       }
     }
+    await _recordPreparationFailures(failureCauses);
     if (!mounted) return;
     setState(() {
       _materialBatchRunning = false;
@@ -1320,11 +1380,22 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
 
   Future<void> _retryFailedMaterial(MaterialDownloadProgress progress) async {
     _logInteraction('moodle_material_retry');
-    final discovery = _contentDiscovery;
-    if (discovery == null) return;
+    final error = await _retryMaterial(progress);
+    if (error != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_materialOpenErrorMessage(error, progress.name)),
+        ),
+      );
+    }
+  }
+
+  /// Retries one failed item without announcing it; returns the failure, if
+  /// any, after updating the persisted reason of a preparation failure.
+  Future<Object?> _retryMaterial(MaterialDownloadProgress progress) async {
     PythonMoodleCourseContent? matchedCourse;
     PythonMoodleContentCandidate? matchedCandidate;
-    for (final course in discovery.courses) {
+    for (final course in _contentDiscovery?.courses ?? const []) {
       for (final candidate in course.candidates) {
         final prefix =
             '${course.term}/${candidate.moodleCourseId}/${candidate.sourceId}';
@@ -1336,7 +1407,10 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       }
       if (matchedCandidate != null) break;
     }
-    if (matchedCourse == null || matchedCandidate == null) return;
+    if (matchedCourse == null || matchedCandidate == null) {
+      // Offline the catalog itself is unavailable: report that cause.
+      return _materialCatalogError ?? StateError(materialNotInCatalog);
+    }
     try {
       _materialDownloadsScheduled.remove(progress.id);
       final files = await widget.gateway.listMoodleMaterialFiles(
@@ -1348,7 +1422,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       final file =
           files.where((item) => item.name == fileName).firstOrNull ??
           (fileName.isEmpty && files.isNotEmpty ? files.first : null);
-      if (file == null) throw StateError('moodle_material_file_missing');
+      if (file == null) throw StateError(materialFileMissing);
       await _saveMaterialOffline(
         matchedCourse,
         matchedCandidate,
@@ -1357,13 +1431,55 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       );
       unawaited(_clearPreparationFailure(progress.id));
       unawaited(_loadMaterialDownloadProgress(pollAgain: true));
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Não foi possível repetir o download.')),
-        );
+      return null;
+    } catch (error) {
+      if (progress.stage == 'prepare') {
+        await _recordPreparationFailure(matchedCourse, matchedCandidate, error);
+      }
+      return error;
+    }
+  }
+
+  /// One batch action for every retryable failure in this scope. Files that
+  /// are no longer in Moodle stay listed until dismissed, without a retry.
+  Future<void> _retryAllFailedMaterials() async {
+    final failed = _visibleDownloads
+        .where(
+          (download) =>
+              download.state == MaterialDownloadState.failed &&
+              failureReasonForCode(download.failureCode) !=
+                  FailureReason.absent,
+        )
+        .toList();
+    if (failed.isEmpty) return;
+    _logInteraction('moodle_material_retry_all');
+    var retried = 0;
+    Object? lastError;
+    for (final download in failed) {
+      final error = await _retryMaterial(download);
+      if (error == null) {
+        retried++;
+      } else {
+        lastError = error;
       }
     }
+    if (!mounted) return;
+    final message = lastError == null
+        ? retried == 1
+              ? '1 arquivo voltou para a fila.'
+              : '$retried arquivos voltaram para a fila.'
+        : retried > 0
+        ? '$retried de ${failed.length} arquivos voltaram para a fila.'
+        : switch (failureReasonOf(lastError)) {
+            FailureReason.network =>
+              'Sem conexão com a UFMG. Tente novamente quando estiver online.',
+            FailureReason.authentication =>
+              'Reconecte a conta UFMG para baixar os arquivos.',
+            _ => 'Não foi possível repetir os downloads.',
+          };
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _dismissFailedMaterial(MaterialDownloadProgress progress) async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../observability/error_log_details.dart';
+import 'failure_reason.dart';
 import 'material_file_cache.dart';
 
 final class MaterialPreparationFailure implements StructuredAppError {
@@ -9,11 +10,15 @@ final class MaterialPreparationFailure implements StructuredAppError {
     required String courseCode,
     required Object cause,
   }) : _cause = ErrorLogDetails.from(cause),
+       causeCode = materialFailureCode(cause),
        _context =
            'stage=prepare_files course=$courseCode material=$materialId name=$materialName';
 
   final ErrorLogDetails _cause;
   final String _context;
+
+  /// Classifiable code of the underlying cause (see [failureReasonForCode]).
+  final String causeCode;
 
   @override
   String get logCode => _cause.code ?? _cause.type;

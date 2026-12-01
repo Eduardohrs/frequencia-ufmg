@@ -10,6 +10,15 @@ final class MaterialPreparationFailureCache {
     : _preferences = preferences ?? SharedPreferencesAsync();
 
   final SharedPreferencesAsync _preferences;
+  Future<void> _writes = Future.value();
+
+  /// Runs read-modify-write updates one at a time: an unawaited removal and a
+  /// batch record from the same screen must not overwrite each other.
+  Future<void> _serial(Future<void> Function() update) {
+    final run = _writes.then((_) => update());
+    _writes = run.catchError((Object _) {});
+    return run;
+  }
 
   String _key(String user) => 'material_preparation_failures.v1.$user';
 
@@ -26,22 +35,30 @@ final class MaterialPreparationFailureCache {
     ];
   }
 
-  Future<void> record(
+  Future<void> record(String user, MaterialPreparationFailureRecord entry) =>
+      recordAll(user, [entry]);
+
+  /// Records a whole batch in one read-modify-write, so concurrent workers
+  /// never overwrite each other's failures.
+  Future<void> recordAll(
     String user,
-    MaterialPreparationFailureRecord entry,
-  ) async {
+    List<MaterialPreparationFailureRecord> entries,
+  ) => _serial(() async {
+    if (entries.isEmpty) return;
+    final ids = {for (final entry in entries) entry.materialId};
     final current = await read(user);
-    final kept = current
-        .where((item) => item.materialId != entry.materialId)
-        .toList();
-    kept.add(entry);
+    var kept = [
+      ...current.where((item) => !ids.contains(item.materialId)),
+      ...entries,
+    ];
+    if (kept.length > 200) kept = kept.sublist(kept.length - 200);
     await _preferences.setString(
       _key(user),
       jsonEncode([for (final item in kept) item.toJson()]),
     );
-  }
+  });
 
-  Future<void> remove(String user, String materialId) async {
+  Future<void> remove(String user, String materialId) => _serial(() async {
     final current = await read(user);
     final kept = current
         .where((item) => item.materialId != materialId)
@@ -55,7 +72,7 @@ final class MaterialPreparationFailureCache {
         jsonEncode([for (final item in kept) item.toJson()]),
       );
     }
-  }
+  });
 
   Future<void> clear(String user) async {
     await _preferences.remove(_key(user));
