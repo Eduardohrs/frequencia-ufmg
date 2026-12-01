@@ -163,3 +163,16 @@ def test_state_tolerates_malformed_documents_and_bounds_configuration():
     }
     with pytest.raises(ValueError):
         build(store, Siga()).sync_siga("user", now=NOW)
+
+
+def test_join_side_work_is_delegated_when_the_wrapped_sync_supports_it():
+    class WithSideWork(Siga):
+        joined = 0
+
+        def join_side_work(self):
+            WithSideWork.joined += 1
+
+    wrapped = WithSideWork()
+    build(Store(), wrapped).join_side_work()
+    assert WithSideWork.joined == 1
+    build(Store(), Siga()).join_side_work()  # nothing to join

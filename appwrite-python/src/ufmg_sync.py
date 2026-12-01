@@ -70,9 +70,17 @@ class UFMGSyncService:
         self._telemetry = telemetry
         self._monotonic = monotonic
         self._study_plan = study_plan
+        self._side_work: list[Thread] = []
+
+    def join_side_work(self) -> None:
+        """Wait for best-effort work started by sync_siga (the study plan)."""
+
+        while self._side_work:
+            self._side_work.pop().join()
 
     def sync(self, user_id: str, *, now: int) -> dict[str, object]:
         result = self.sync_siga(user_id, now=now)
+        self.join_side_work()
         result["dates"] = self._dates.import_dates(user_id, now=now)
         return result
 
@@ -126,7 +134,10 @@ class UFMGSyncService:
             )
         finally:
             if study_plan is not None:
-                study_plan.join()
+                # Joined by join_side_work() at the end of the whole sync, so a
+                # slow SIGA plan page never delays Moodle or the teaching plans
+                # that wait for this stage.
+                self._side_work.append(study_plan)
         _emit(
             self._telemetry,
             "academic_sync_lineage",

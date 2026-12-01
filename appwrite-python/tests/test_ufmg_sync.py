@@ -387,6 +387,9 @@ def test_siga_refresh_reads_the_study_plan_in_parallel_and_waits_for_it() -> Non
     courses.import_enrollments = courses_while_plan_runs
 
     result = service.sync_siga("user", now=10)
+    # sync_siga returns without waiting; the unified sync joins at its end.
+    service.join_side_work()
+    service.join_side_work()  # idempotent once drained
 
     assert study_plan.calls == [("private-token", [_enrollment()], "2026-08-10T12:00:00Z")]
     assert set(result) == {"courses", "schedules", "checked_at", "next_automatic_sync_at"}
@@ -404,4 +407,5 @@ def test_study_plan_is_joined_even_when_an_import_fails() -> None:
 
     with pytest.raises(ValueError):
         service.sync_siga("user", now=10)
+    service.join_side_work()
     assert len(study_plan.calls) == 1

@@ -142,6 +142,13 @@ class OnDemandSigaSync:
         self._emit("siga_refresh_completed", {"trigger": reason}, stored, now)
         return result
 
+    def join_side_work(self) -> None:
+        """Wait for best-effort work the wrapped SIGA sync started."""
+
+        join = getattr(self._siga, "join_side_work", None)
+        if callable(join):
+            join()
+
     def _refresh_reason(self, stored: tuple[str, str] | None, now: int) -> str | None:
         if self._force:
             return "user_requested"
