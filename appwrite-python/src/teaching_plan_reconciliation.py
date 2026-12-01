@@ -83,7 +83,7 @@ def reconcile_teaching_plan_schedule(
     outside_schedule = 0
     for occurrence in occurrences:
         meeting = _matching_meeting(occurrence, weekly)
-        if weekly is not None and meeting is None:
+        if weekly and meeting is None:
             outside_schedule += 1
             exact = [
                 item
@@ -91,17 +91,39 @@ def reconcile_teaching_plan_schedule(
                 if item["starts_at"] == occurrence["starts_at"]
                 and item["ends_at"] == occurrence["ends_at"]
             ]
-            removable = [item for item in exact if _is_unmodified_import(item, occurrence)]
-            if len(exact) == 1 and removable:
-                delete_ids.append(str(removable[0]["id"]))
-                changes.append(_change(occurrence, action="remove_session"))
+            if len(exact) == 1:
+                saved = exact[0]
+                if saved["calendar_status"] == "scheduled":
+                    updates.append(
+                        {
+                            **saved,
+                            "calendar_status": "makeup",
+                            "updated_at": _format(timestamp),
+                        }
+                    )
+                    changes.append(_change(occurrence, action="classify_as_makeup"))
+                else:
+                    matched += 1
                 continue
-            excluded.append(
-                {
-                    **_change(occurrence, action="excluded"),
-                    "reason": "outside_weekly_schedule",
-                }
+            overlaps = [item for item in sessions if _overlaps(item, occurrence)]
+            if overlaps:
+                conflicts.append(
+                    {
+                        "occurrence_key": occurrence["occurrence_key"],
+                        "reason": "overlapping_session",
+                        "existing_session_ids": sorted(str(item["id"]) for item in overlaps),
+                    }
+                )
+                continue
+            creates.append(
+                _new_session(
+                    occurrence,
+                    timestamp,
+                    call_count=1,
+                    calendar_status="makeup",
+                )
             )
+            changes.append(_change(occurrence, action="create_makeup"))
             continue
         title = assessment_titles.get(str(occurrence["occurrence_key"]))
         exact = [
@@ -287,6 +309,7 @@ def _new_session(
     *,
     assessment_title: str | None = None,
     call_count: int = 1,
+    calendar_status: str = "scheduled",
 ) -> dict[str, Any]:
     day, interval = str(occurrence["occurrence_key"]).split("T", 1)
     start, end = interval.split("-", 1)
@@ -300,7 +323,7 @@ def _new_session(
         "second_ping": None,
         "attendance_status": None,
         "absences": None,
-        "calendar_status": "scheduled",
+        "calendar_status": calendar_status,
         "assessment_title": assessment_title,
         "created_at": _format(now),
         "updated_at": _format(now),
@@ -335,20 +358,6 @@ def _change(occurrence: Mapping[str, object], *, action: str) -> dict[str, objec
         "ends_at": occurrence["local_ends_at"],
         "subject": occurrence["subject"],
     }
-
-
-def _is_unmodified_import(session: Mapping[str, object], occurrence: Mapping[str, object]) -> bool:
-    day, interval = str(occurrence["occurrence_key"]).split("T", 1)
-    start, end = interval.split("-", 1)
-    expected_id = f"{day}--diario-{start.replace(':', '')}-{end.replace(':', '')}"
-    return (
-        session["id"] == expected_id
-        and session["attendance_status"] is None
-        and session["first_ping"] is None
-        and session["second_ping"] is None
-        and session["calendar_status"] == "scheduled"
-        and session["assessment_title"] is None
-    )
 
 
 def _validate_workload(
