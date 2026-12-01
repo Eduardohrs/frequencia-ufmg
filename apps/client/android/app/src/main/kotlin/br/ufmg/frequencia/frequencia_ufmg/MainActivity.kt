@@ -12,6 +12,7 @@ class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         acceptCheckpointNotice(intent)
+        acceptMaterialNotice(intent)
         deliveryEvents = CheckpointDeliveryEvents(applicationContext)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, CheckpointDeliveryEvents.CHANNEL).setStreamHandler(deliveryEvents)
         attendancePermissions = AttendancePermissionsBridge(this)
@@ -38,6 +39,11 @@ class MainActivity: FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         acceptCheckpointNotice(intent)
+        acceptMaterialNotice(intent)
+    }
+    private fun acceptMaterialNotice(intent: Intent?) {
+        try { MaterialDownloadNotifications.opened(applicationContext, intent) }
+        catch (error: Exception) { android.util.Log.w("MaterialDownload", "material_notification_open_failed ${error.javaClass.simpleName}") }
     }
     private fun acceptCheckpointNotice(intent:Intent?) {
         try { CheckpointNotifications.opened(applicationContext,intent) }

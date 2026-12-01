@@ -12,6 +12,7 @@ final class MaterialCacheCard extends StatelessWidget {
     required this.onRetry,
     required this.onDismiss,
     required this.onClear,
+    this.onRetryAll,
     super.key,
   });
 
@@ -23,10 +24,14 @@ final class MaterialCacheCard extends StatelessWidget {
   final ValueChanged<MaterialDownloadProgress> onDismiss;
   final VoidCallback onClear;
 
+  /// Retries every retryable failure as one batch; shown from two failures.
+  final VoidCallback? onRetryAll;
+
   @override
   Widget build(BuildContext context) {
     final totalBytes = files.fold<int>(0, (total, file) => total + file.size);
     final visibleDownloads = downloads.where(_isActionable).toList();
+    final retryable = visibleDownloads.where(_isRetryable).length;
     if (files.isEmpty && visibleDownloads.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -52,6 +57,19 @@ final class MaterialCacheCard extends StatelessWidget {
                 icon: const Icon(Icons.delete_sweep_outlined),
               ),
         children: [
+          if (onRetry != null && onRetryAll != null && retryable > 1)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: TextButton.icon(
+                  key: const Key('material-download-retry-all'),
+                  onPressed: onRetryAll,
+                  icon: const Icon(Icons.refresh),
+                  label: Text('Tentar todos ($retryable)'),
+                ),
+              ),
+            ),
           for (final download in visibleDownloads)
             ListTile(
               key: Key('material-download-progress-${download.id}'),
@@ -71,9 +89,7 @@ final class MaterialCacheCard extends StatelessWidget {
                       children: [
                         // A file no longer in Moodle is an expected absence:
                         // retrying cannot help, dismissing does.
-                        if (onRetry != null &&
-                            failureReasonForCode(download.failureCode) !=
-                                FailureReason.absent)
+                        if (onRetry != null && _isRetryable(download))
                           IconButton(
                             key: Key('material-download-retry-${download.id}'),
                             tooltip: 'Tentar novamente',
@@ -124,6 +140,11 @@ bool _isActive(MaterialDownloadProgress download) =>
     download.state == MaterialDownloadState.enqueued ||
     download.state == MaterialDownloadState.running;
 
+/// A file no longer in Moodle is an expected absence: retrying cannot help.
+bool _isRetryable(MaterialDownloadProgress download) =>
+    download.state == MaterialDownloadState.failed &&
+    failureReasonForCode(download.failureCode) != FailureReason.absent;
+
 bool _isActionable(MaterialDownloadProgress download) =>
     _isActive(download) || download.state == MaterialDownloadState.failed;
 
@@ -140,6 +161,8 @@ String _failureLabel(String code) => switch (code) {
   'timeout' => 'Falhou: o Moodle demorou para responder',
   'io_failure' || 'incomplete_body' => 'Falhou: conexão interrompida',
   'unavailable' || 'ufmgUnavailable' => 'Falhou: sem conexão com a UFMG',
+  _ when failureReasonForCode(code) == FailureReason.network =>
+    'Falhou: sem conexão com a UFMG',
   _ when failureReasonForCode(code) == FailureReason.authentication =>
     'Falhou: reconecte a conta UFMG',
   _ when failureReasonForCode(code) == FailureReason.absent =>

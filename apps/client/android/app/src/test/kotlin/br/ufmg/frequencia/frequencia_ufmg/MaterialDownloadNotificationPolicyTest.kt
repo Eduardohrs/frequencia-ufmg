@@ -37,4 +37,54 @@ class MaterialDownloadNotificationPolicyTest {
         assertEquals(MaterialDownloadSpec.notificationId(namespace),a.notificationId)
         assertNotEquals(MaterialDownloadSpec.notificationId(namespace),MaterialDownloadSpec.notificationId("b".repeat(24)))
     }
+    private fun batch(failed: Int = 0, reason: String = "", files: List<String> = emptyList(), course: String = "course-1") =
+        MaterialDownloadNotificationPolicy.Batch("batch-1","ANALISE DE CIRCUITOS ELETRICOS II",course,failed,reason,files)
+    private fun outcome(state: String, code: String = "") = MaterialDownloadNotificationPolicy.Outcome(state, code)
+    @Test fun `an offline batch that never reached the queue settles at once as one notice`() {
+        val settled=MaterialDownloadNotificationPolicy.settle(batch(failed=29,reason="network"),emptyMap())!!
+        assertEquals("29 arquivos não baixados",settled.failure!!.title)
+        assertEquals("ANALISE DE CIRCUITOS ELETRICOS II · Sem conexão. Toque para tentar de novo.",settled.failure.text)
+    }
+    @Test fun `a batch waits for every queued file, then counts preparation and transfer failures together`() {
+        val b=batch(failed=1,reason="other",files=listOf("a","b","c"))
+        assertNull(MaterialDownloadNotificationPolicy.settle(b,mapOf("a" to outcome("succeeded"),"b" to outcome("enqueued"))))
+        assertNull(MaterialDownloadNotificationPolicy.settle(b,mapOf("a" to outcome("running"))))
+        val settled=MaterialDownloadNotificationPolicy.settle(b,mapOf(
+            "a" to outcome("succeeded"),"b" to outcome("succeeded","timeout"),"c" to outcome("failed")))!!
+        assertEquals("3 arquivos não baixados",settled.failure!!.title)
+        assertTrue(settled.failure.text.endsWith("Sem conexão. Toque para tentar de novo."))
+    }
+    @Test fun `a fully successful or cancelled batch posts nothing`() {
+        val b=batch(files=listOf("a","b","c"))
+        val settled=MaterialDownloadNotificationPolicy.settle(b,mapOf(
+            "a" to outcome("succeeded"),"b" to outcome("succeeded","cancelled"),"c" to outcome("cancelled")))!!
+        assertNull(settled.failure)
+        // A file whose history was pruned is no longer actionable here.
+        assertNull(MaterialDownloadNotificationPolicy.settle(batch(files=listOf("gone")),emptyMap())!!.failure)
+    }
+    @Test fun `the notice names what to do first`() {
+        val auth=MaterialDownloadNotificationPolicy.settle(batch(failed=1,reason="network",files=listOf("a")),
+            mapOf("a" to outcome("succeeded","upstream_401")))!!.failure!!
+        assertEquals("ANALISE DE CIRCUITOS ELETRICOS II · Reconecte a conta UFMG. Toque para abrir.",auth.text)
+        assertEquals("1 arquivo não baixado",MaterialDownloadNotificationPolicy.failure(1,"X","absent").title)
+        assertEquals("X · Não está mais no Moodle.",MaterialDownloadNotificationPolicy.failure(1,"X","absent").text)
+        assertEquals("X · Não estão mais no Moodle.",MaterialDownloadNotificationPolicy.failure(2,"X","absent").text)
+        assertEquals("X · Toque para tentar de novo.",MaterialDownloadNotificationPolicy.failure(2,"X","other").text)
+        assertEquals("other",MaterialDownloadNotificationPolicy.dominant(listOf("absent","other")))
+        assertEquals("other",MaterialDownloadNotificationPolicy.dominant(emptyList()))
+        // A preparation failure without a reason reads as a plain retry.
+        assertEquals("ANALISE DE CIRCUITOS ELETRICOS II · Toque para tentar de novo.",
+            MaterialDownloadNotificationPolicy.settle(batch(failed=1),emptyMap())!!.failure!!.text)
+        for ((code,reason) in listOf("io_failure" to "network","credentialsUnavailable" to "network","ufmgCredentialsInvalid" to "authentication",
+            "upstream_410" to "absent","body_too_large" to "other")) assertEquals(reason,MaterialDownloadNotificationPolicy.reason(code))
+    }
+    @Test fun `batches survive process death and one discipline keeps one notice`() {
+        val b=batch(failed=2,reason="network",files=listOf("a","b"))
+        val restored=MaterialDownloadNotificationPolicy.Batch.listFromJson(MaterialDownloadNotificationPolicy.Batch.listToJson(listOf(b)))
+        assertEquals(listOf(b),restored)
+        assertEquals(emptyList<MaterialDownloadNotificationPolicy.Batch>(),MaterialDownloadNotificationPolicy.Batch.listFromJson("not json"))
+        assertEquals(emptyList<MaterialDownloadNotificationPolicy.Batch>(),MaterialDownloadNotificationPolicy.Batch.listFromJson(null))
+        assertEquals("course-1",b.key)
+        assertEquals("ANALISE DE CIRCUITOS ELETRICOS II",batch(course="").key)
+    }
 }

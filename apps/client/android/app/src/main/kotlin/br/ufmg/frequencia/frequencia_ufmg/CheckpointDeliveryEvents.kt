@@ -16,7 +16,7 @@ class CheckpointDeliveryEvents(context: Context) : EventChannel.StreamHandler {
         dispose()
         sink = events
         listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == REVISION || key == OPEN_REVISION || key == null) send()
+            if (key == REVISION || key == OPEN_REVISION || key == MATERIAL_OPEN_REVISION || key == null) send()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         send()
@@ -26,6 +26,11 @@ class CheckpointDeliveryEvents(context: Context) : EventChannel.StreamHandler {
         if(prefs.getBoolean("notice_open_pending",false)) {
             target.success(mapOf("action" to "open_checkpoints", "account_id" to prefs.getString("account_id",null), "open_revision" to prefs.getLong(OPEN_REVISION,0)))
             prefs.edit().putBoolean("notice_open_pending",false).apply()
+        }
+        if(prefs.getBoolean("material_open_pending",false)) {
+            target.success(mapOf("action" to "open_materials", "namespace" to prefs.getString("material_open_namespace",null),
+                "course_id" to prefs.getString("material_open_course",""), "open_revision" to prefs.getLong(MATERIAL_OPEN_REVISION,0)))
+            prefs.edit().putBoolean("material_open_pending",false).apply()
         }
         target.success(mapOf("account_id" to prefs.getString("account_id", null), "revision" to prefs.getLong(REVISION, 0)))
     } }
@@ -38,6 +43,7 @@ class CheckpointDeliveryEvents(context: Context) : EventChannel.StreamHandler {
     companion object {
         const val CHANNEL = "br.ufmg.frequencia.frequencia_ufmg/checkpoint_delivery_events"
         const val OPEN_REVISION="notice_open_revision"
+        const val MATERIAL_OPEN_REVISION="material_open_revision"
         const val REVISION = "delivery_revision"
     }
 }

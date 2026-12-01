@@ -19,6 +19,30 @@ import 'pending_material_failures.dart';
 typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
 typedef PendingDateItem = ({CourseRecord course, AgendaEntry entry});
 
+/// Pending classes of one discipline, newest first.
+typedef PendingAttendanceGroup = ({
+  CourseRecord course,
+  List<PendingAttendanceItem> items,
+});
+
+/// Disciplines summarized before "Ver todas" expands every pending class.
+const pendingAttendanceGroupLimit = 5;
+
+/// One group per discipline, the one with the most recent pending class
+/// first. [items] must already be sorted newest first.
+List<PendingAttendanceGroup> groupPendingAttendance(
+  List<PendingAttendanceItem> items,
+) {
+  final groups = <String, PendingAttendanceGroup>{};
+  for (final item in items) {
+    (groups[item.course.id] ??= (
+      course: item.course,
+      items: [],
+    )).items.add(item);
+  }
+  return groups.values.toList();
+}
+
 /// Fresh academic snapshot for Avisos. Null fields keep the values already
 /// shown; sessions of courses in [failedCourseIds] keep their last data.
 final class PendingSessionLoadResult {
@@ -123,6 +147,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   late bool _sessionsLoaded = !widget.loadSessionsOnOpen;
   MoodleInboxSnapshot? _inbox;
   bool _inboxLoaded = false;
+  bool _showAllAttendance = false;
 
   @override
   void initState() {
@@ -420,41 +445,129 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     List<PendingMaterialFailure> files,
   ) {
     final reasons = {for (final file in files) failureReasonForCode(file.code)};
+    final retryable = files
+        .where(
+          (file) => failureReasonForCode(file.code) != FailureReason.absent,
+        )
+        .length;
     final open = widget.onOpenMaterials;
     final key = courseId ?? 'other';
+    final reconnect = reasons.contains(FailureReason.authentication);
+    final retry = open != null && retryable > 0;
     return Card(
       key: Key('pending-center-files-$key'),
-      child: ListTile(
-        leading: const Icon(Icons.file_download_off_outlined),
-        title: Text(_materialGroupTitle(courseId)),
-        subtitle: Text(_materialGroupDescription(files)),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // A rejected Moodle token needs the account first; the retry
-            // stays next to it for after reconnecting.
-            if (reasons.contains(FailureReason.authentication))
-              TextButton(
-                key: Key('pending-center-files-reconnect-$key'),
-                onPressed: () => unawaited(_openSyncIssue()),
-                child: const Text('Reconectar'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.file_download_off_outlined),
+            title: Text(_materialGroupTitle(courseId)),
+            subtitle: Text(_materialGroupDescription(files)),
+            trailing: open == null ? null : const Icon(Icons.chevron_right),
+            onTap: open == null
+                ? null
+                : () => unawaited(_openMaterials(courseId, retry: false)),
+          ),
+          if (reconnect || retry)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                children: [
+                  // A rejected Moodle token needs the account first; the
+                  // retry stays next to it for after reconnecting.
+                  if (reconnect)
+                    TextButton(
+                      key: Key('pending-center-files-reconnect-$key'),
+                      onPressed: () => unawaited(_openSyncIssue()),
+                      child: const Text('Reconectar'),
+                    ),
+                  if (retry)
+                    TextButton.icon(
+                      key: Key('pending-center-files-retry-$key'),
+                      onPressed: () =>
+                          unawaited(_openMaterials(courseId, retry: true)),
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        retryable == 1
+                            ? 'Tentar novamente'
+                            : 'Tentar todos ($retryable)',
+                      ),
+                    ),
+                ],
               ),
-            if (open != null &&
-                reasons.any((reason) => reason != FailureReason.absent))
-              IconButton(
-                key: Key('pending-center-files-retry-$key'),
-                tooltip: 'Tentar novamente',
-                onPressed: () =>
-                    unawaited(_openMaterials(courseId, retry: true)),
-                icon: const Icon(Icons.refresh),
-              ),
-          ],
-        ),
-        onTap: open == null
-            ? null
-            : () => unawaited(_openMaterials(courseId, retry: false)),
+            ),
+        ],
       ),
     );
+  }
+
+  Widget _attendanceItemCard(PendingAttendanceItem item) => Card(
+    key: Key('pending-center-attendance-${item.course.id}-${item.session.id}'),
+    child: ListTile(
+      leading: const Icon(Icons.edit_calendar_outlined),
+      title: Text(item.course.displayName),
+      subtitle: Text(saoPauloDateTime(item.session.startsAt)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => unawaited(_openAttendance(item)),
+    ),
+  );
+
+  /// One row per discipline; it opens the most recent pending class, the
+  /// same review a single row opened, from where the others are reachable.
+  Widget _attendanceGroupCard(PendingAttendanceGroup group) {
+    final latest = group.items.first;
+    final count = group.items.length;
+    final when = saoPauloDateTime(latest.session.startsAt);
+    return Card(
+      key: Key(
+        'pending-center-attendance-${group.course.id}-${latest.session.id}',
+      ),
+      child: ListTile(
+        leading: const Icon(Icons.edit_calendar_outlined),
+        title: Text(group.course.displayName),
+        subtitle: Text(
+          count == 1 ? when : '$count aulas sem registro · última em $when',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => unawaited(_openAttendance(latest)),
+      ),
+    );
+  }
+
+  List<Widget> _attendanceSection(List<PendingAttendanceItem> attendance) {
+    final groups = groupPendingAttendance(attendance);
+    final summarized = groups.take(pendingAttendanceGroupLimit).toList();
+    final hidden = attendance.length > summarized.length;
+    return [
+      _SectionTitle(
+        'Frequência',
+        subtitle: countLabel(
+          attendance.length,
+          'aula pendente',
+          'aulas pendentes',
+        ),
+      ),
+      if (_showAllAttendance)
+        for (final item in attendance) _attendanceItemCard(item)
+      else
+        for (final group in summarized) _attendanceGroupCard(group),
+      if (hidden || _showAllAttendance)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const Key('pending-center-attendance-toggle'),
+            onPressed: () =>
+                setState(() => _showAllAttendance = !_showAllAttendance),
+            child: Text(
+              _showAllAttendance
+                  ? 'Mostrar resumo'
+                  : 'Ver todas (${attendance.length})',
+            ),
+          ),
+        ),
+    ];
   }
 
   @override
@@ -553,6 +666,28 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                 ),
               ),
           ],
+          if (materialGroups.isNotEmpty) ...[
+            _SectionTitle('Arquivos'),
+            for (final group in materialGroups)
+              _materialGroupCard(group.courseId, group.files),
+          ],
+          if (inboxRepository != null) ...[
+            _SectionTitle('Moodle'),
+            Card(
+              key: const Key('pending-center-moodle-inbox'),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: unreadMessages > 0,
+                  label: Text('$unreadMessages'),
+                  child: const Icon(Icons.forum_outlined),
+                ),
+                title: const Text('Mensagens do Moodle'),
+                subtitle: Text(_inboxDescription()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => unawaited(_openInbox(inboxRepository)),
+              ),
+            ),
+          ],
           if (_loadingSessions)
             const LinearProgressIndicator(
               key: Key('pending-center-sessions-loading'),
@@ -583,44 +718,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
               ),
             ),
           ],
-          if (attendance.isNotEmpty) ...[
-            _SectionTitle('Frequência'),
-            for (final item in attendance)
-              Card(
-                key: Key(
-                  'pending-center-attendance-${item.course.id}-${item.session.id}',
-                ),
-                child: ListTile(
-                  leading: const Icon(Icons.edit_calendar_outlined),
-                  title: Text(item.course.displayName),
-                  subtitle: Text(saoPauloDateTime(item.session.startsAt)),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => unawaited(_openAttendance(item)),
-                ),
-              ),
-          ],
-          if (materialGroups.isNotEmpty) ...[
-            _SectionTitle('Arquivos'),
-            for (final group in materialGroups)
-              _materialGroupCard(group.courseId, group.files),
-          ],
-          if (inboxRepository != null) ...[
-            _SectionTitle('Moodle'),
-            Card(
-              key: const Key('pending-center-moodle-inbox'),
-              child: ListTile(
-                leading: Badge(
-                  isLabelVisible: unreadMessages > 0,
-                  label: Text('$unreadMessages'),
-                  child: const Icon(Icons.forum_outlined),
-                ),
-                title: const Text('Mensagens do Moodle'),
-                subtitle: Text(_inboxDescription()),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => unawaited(_openInbox(inboxRepository)),
-              ),
-            ),
-          ],
+          if (attendance.isNotEmpty) ..._attendanceSection(attendance),
           if (upcoming.isNotEmpty) ...[
             _SectionTitle('Nos próximos 7 dias'),
             for (final item in upcoming)

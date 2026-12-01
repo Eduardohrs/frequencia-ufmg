@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/data/android_material_file_cache.dart';
+import 'package:frequencia_ufmg/data/failure_reason.dart';
+import 'package:frequencia_ufmg/data/material_batch_report.dart';
 import 'package:frequencia_ufmg/data/material_file_cache.dart';
 
 void main() {
@@ -119,6 +121,51 @@ void main() {
       expect(delegate.saved, isEmpty);
     },
   );
+
+  test('reports a batch with counts and ids only, never file names', () async {
+    final calls = <(String, Object?)>[];
+    final cache = AndroidMaterialFileCache(
+      delegate: _Cache(),
+      namespace: '0123456789abcdef01234567',
+      invokeMethod: <T>(method, [arguments]) async {
+        calls.add((method, arguments));
+        return null;
+      },
+    );
+
+    await cache.reportBatch(
+      const MaterialBatchReport(
+        batchId: 'batch-1',
+        label: 'POO',
+        courseId: 'local-poo',
+        failedCount: 2,
+        failureReason: FailureReason.network,
+        fileIds: ['2026-2/3701/102/Plano.pdf'],
+      ),
+    );
+    await cache.reportBatch(
+      const MaterialBatchReport(
+        batchId: 'batch-2',
+        label: '2 disciplinas',
+        failedCount: 0,
+        failureReason: null,
+        fileIds: [],
+      ),
+    );
+
+    expect(calls.map((call) => call.$1), ['reportBatch', 'reportBatch']);
+    expect(calls.first.$2, {
+      'namespace': '0123456789abcdef01234567',
+      'batch_id': 'batch-1',
+      'label': 'POO',
+      'course_id': 'local-poo',
+      'failed_count': 2,
+      'failure_reason': 'network',
+      'file_ids': ['2026-2/3701/102/Plano.pdf'],
+    });
+    expect((calls.last.$2 as Map)['course_id'], '');
+    expect((calls.last.$2 as Map)['failure_reason'], '');
+  });
 
   test(
     'cancels or dismisses native work before changing the local cache',

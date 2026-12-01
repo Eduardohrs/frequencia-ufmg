@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../backend/python_backend_transport.dart';
+import '../../data/material_batch_report.dart';
 import '../../data/material_file_cache.dart';
 import '../../data/material_download_failure.dart';
 import '../../data/failure_reason.dart';
@@ -26,6 +27,18 @@ import 'material_cache_card.dart';
 import 'academic_sync_controller.dart';
 
 enum UFMGView { account, materials, savedFiles }
+
+typedef _Material = ({
+  PythonMoodleCourseContent course,
+  PythonMoodleContentCandidate candidate,
+});
+
+/// Materials that failed (with their causes) and files the batch queued.
+typedef _MaterialBatchOutcome = ({
+  List<_Material> failed,
+  List<Object> errors,
+  List<String> fileIds,
+});
 
 /// Consent text shown next to the opt-in for the device-only password.
 const rememberPasswordConsent =
@@ -1005,6 +1018,12 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     PythonMoodleContentCandidate candidate,
   ) => '${course.term}/${candidate.moodleCourseId}/${candidate.sourceId}';
 
+  String _downloadId(
+    PythonMoodleCourseContent course,
+    PythonMoodleContentCandidate candidate,
+    PythonMoodleMaterialFile file,
+  ) => '${_materialOperationId(course, candidate)}/${file.name}';
+
   Future<void> _launchMaterialUri(Uri uri) async {
     final launcher = widget.openExternalUri ?? _openExternalUri;
     if (!await launcher(uri)) {
@@ -1062,9 +1081,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     bool announce = true,
   }) async {
     final download = MaterialDownload(
-      id:
-          '${course.term}/${candidate.moodleCourseId}/'
-          '${candidate.sourceId}/${file.name}',
+      id: _downloadId(course, candidate, file),
       name: file.name,
       source: file.url,
       expectedSize: file.size,
@@ -1170,16 +1187,37 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     if (confirmed == true && mounted) await _downloadMaterialBatch(materials);
   }
 
-  Future<void> _downloadMaterialBatch(
-    List<
-      ({
-        PythonMoodleCourseContent course,
-        PythonMoodleContentCandidate candidate,
-      })
-    >
-    materials,
-  ) async {
+  /// [unprepared] are causes of failed items that could not even join the
+  /// batch (not in the catalog); they count in the batch notification.
+  Future<_MaterialBatchOutcome> _downloadMaterialBatch(
+    List<_Material> materials, {
+    List<Object> unprepared = const [],
+  }) async {
     setState(() => _materialBatchRunning = true);
+    final batchId = newCorrelationId('materialBatch');
+    // Resolved now: the page may be closed before the batch ends.
+    final courseIds = {
+      for (final material in materials) material.course.courseId,
+    };
+    final label = courseIds.length == 1
+        ? _catalogName(materials.first.course)
+        : '${courseIds.length} disciplinas';
+    final courseId = courseIds.length == 1
+        ? widget.materialCourseId ?? courseIds.single
+        : null;
+    Future<void> report(_MaterialBatchOutcome outcome) => _reportMaterialBatch(
+      MaterialBatchReport(
+        batchId: batchId,
+        label: label.length > 120 ? label.substring(0, 120) : label,
+        courseId: courseId,
+        failedCount: outcome.failed.length + unprepared.length,
+        failureReason: dominantFailureReason(
+          [...outcome.errors, ...unprepared].map(failureReasonOf),
+        ),
+        fileIds: outcome.fileIds,
+      ),
+    );
+    _MaterialBatchOutcome? outcome;
     try {
       await runAuditedOperation(
         logger: widget.logger,
@@ -1188,11 +1226,11 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           if (_materialFileCache
               case final BackgroundMaterialPreparation preparation) {
             await preparation.prepareInBackground(
-              () => _runMaterialBatch(materials),
+              () async => outcome = await _runMaterialBatch(materials),
               materialCount: materials.length,
             );
           } else {
-            await _runMaterialBatch(materials);
+            outcome = await _runMaterialBatch(materials);
           }
         },
       );
@@ -1205,7 +1243,13 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
             error: error,
           ),
       ]);
-      if (!mounted) return;
+      final failed = (
+        failed: materials,
+        errors: <Object>[error],
+        fileIds: const <String>[],
+      );
+      await report(failed);
+      if (!mounted) return failed;
       setState(() {
         _materialBatchRunning = false;
         _materialBatchTotal = materials.length;
@@ -1220,17 +1264,37 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           ),
         ),
       );
+      return failed;
+    }
+    final result = outcome!;
+    await report(result);
+    return result;
+  }
+
+  /// One platform notification per batch: never per file, never blocking.
+  Future<void> _reportMaterialBatch(MaterialBatchReport report) async {
+    if (_materialFileCache case final BackgroundMaterialBatchReporter target) {
+      try {
+        await target.reportBatch(report);
+      } catch (error, stack) {
+        recordOperationalFailure(
+          widget.logger,
+          error,
+          stack,
+          'moodle_material_batch_report',
+          {
+            'operation_id': report.batchId,
+            'stage': 'batch_report',
+            'material_count': report.failedCount,
+          },
+          failureCode: 'material_batch_report_failed',
+        );
+      }
     }
   }
 
-  Future<void> _runMaterialBatch(
-    List<
-      ({
-        PythonMoodleCourseContent course,
-        PythonMoodleContentCandidate candidate,
-      })
-    >
-    materials,
+  Future<_MaterialBatchOutcome> _runMaterialBatch(
+    List<_Material> materials,
   ) async {
     setState(() {
       _materialBatchRunning = true;
@@ -1329,6 +1393,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     }
 
     await Future.wait([worker(), if (materials.length > 1) worker()]);
+    final fileIds = <String>[];
     for (final item in prepared) {
       try {
         await _saveMaterialOffline(
@@ -1337,6 +1402,9 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           item.file,
           announce: false,
         );
+        if (_materialFileCache is BackgroundMaterialDownloadQueue) {
+          fileIds.add(_downloadId(item.course, item.candidate, item.file));
+        }
       } catch (error) {
         final material = (course: item.course, candidate: item.candidate);
         if (!failures.any(
@@ -1357,7 +1425,12 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       }
     }
     await _recordPreparationFailures(failureCauses);
-    if (!mounted) return;
+    final outcome = (
+      failed: failures,
+      errors: [for (final cause in failureCauses) cause.error],
+      fileIds: fileIds,
+    );
+    if (!mounted) return outcome;
     setState(() {
       _materialBatchRunning = false;
       _materialBatchFailures = failures;
@@ -1365,6 +1438,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     if (_materialFileCache is! BackgroundMaterialDownloadQueue) {
       await _loadCachedMaterials();
     }
+    return outcome;
   }
 
   Future<void> _openCachedMaterial(CachedMaterialFile file) async {
@@ -1399,25 +1473,36 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
 
   /// Retries one failed item without announcing it; returns the failure, if
   /// any, after updating the persisted reason of a preparation failure.
-  Future<Object?> _retryMaterial(MaterialDownloadProgress progress) async {
-    PythonMoodleCourseContent? matchedCourse;
-    PythonMoodleContentCandidate? matchedCandidate;
+  /// Catalog material owning a failed item (`term/course/source[/file]`).
+  _Material? _catalogMaterial(String id) {
     for (final course in _contentDiscovery?.courses ?? const []) {
       for (final candidate in course.candidates) {
-        final prefix =
-            '${course.term}/${candidate.moodleCourseId}/${candidate.sourceId}';
-        if (progress.id == prefix || progress.id.startsWith('$prefix/')) {
-          matchedCourse = course;
-          matchedCandidate = candidate;
-          break;
+        final prefix = _materialOperationId(course, candidate);
+        if (id == prefix || id.startsWith('$prefix/')) {
+          return (course: course, candidate: candidate);
         }
       }
-      if (matchedCandidate != null) break;
     }
-    if (matchedCourse == null || matchedCandidate == null) {
-      // Offline the catalog itself is unavailable: report that cause.
-      return _materialCatalogError ?? StateError(materialNotInCatalog);
-    }
+    return null;
+  }
+
+  /// Offline the catalog itself is unavailable: report that cause.
+  Object get _notInCatalogError =>
+      _materialCatalogError ?? StateError(materialNotInCatalog);
+
+  /// Retries map failures back to the catalog: reload it when it is missing
+  /// or its last read failed (offline arrival, network just restored).
+  Future<void> _ensureMaterialCatalog() async {
+    if (_contentDiscovery != null && !_materialCatalogFailed) return;
+    await _loadMaterialCatalog();
+  }
+
+  Future<Object?> _retryMaterial(MaterialDownloadProgress progress) async {
+    await _ensureMaterialCatalog();
+    final match = _catalogMaterial(progress.id);
+    if (match == null) return _notInCatalogError;
+    final matchedCourse = match.course;
+    final matchedCandidate = match.candidate;
     try {
       _materialDownloadsScheduled.remove(progress.id);
       final files = await widget.gateway.listMoodleMaterialFiles(
@@ -1447,8 +1532,9 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     }
   }
 
-  /// One batch action for every retryable failure in this scope. Files that
-  /// are no longer in Moodle stay listed until dismissed, without a retry.
+  /// One batch for every retryable failure in this scope, through the same
+  /// path as "Baixar tudo" (one notification). Files that are no longer in
+  /// Moodle stay listed until dismissed, without a retry.
   Future<void> _retryAllFailedMaterials() async {
     final failed = _visibleDownloads
         .where(
@@ -1459,17 +1545,69 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         )
         .toList();
     if (failed.isEmpty) return;
+    if (_materialBatchRunning) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Os arquivos já estão sendo preparados.')),
+      );
+      return;
+    }
     _logInteraction('moodle_material_retry_all');
-    var retried = 0;
+    await _ensureMaterialCatalog();
+    final materials = <String, _Material>{};
+    final materialOf = <String, String>{};
+    final unprepared = <Object>[];
     Object? lastError;
     for (final download in failed) {
-      final error = await _retryMaterial(download);
-      if (error == null) {
-        retried++;
-      } else {
-        lastError = error;
+      final material = _catalogMaterial(download.id);
+      if (material == null) {
+        lastError = _notInCatalogError;
+        unprepared.add(lastError);
+        continue;
       }
+      final key = _materialOperationId(material.course, material.candidate);
+      materials[key] ??= material;
+      materialOf[download.id] = key;
+      // A failed transfer stays "scheduled" until it is queued again.
+      _materialDownloadsScheduled.remove(download.id);
     }
+    var retried = 0;
+    if (materials.isNotEmpty) {
+      final outcome = await _downloadMaterialBatch(
+        materials.values.toList(),
+        unprepared: unprepared,
+      );
+      final failedKeys = {
+        for (final material in outcome.failed)
+          _materialOperationId(material.course, material.candidate),
+      };
+      retried = materialOf.values
+          .where((key) => !failedKeys.contains(key))
+          .length;
+      if (outcome.errors.isNotEmpty) lastError = outcome.errors.last;
+      unawaited(_loadMaterialDownloadProgress(pollAgain: true));
+    } else {
+      // Nothing could be prepared (catalog unavailable): still one notice
+      // for the discipline, with the same reason as the message below.
+      await _reportMaterialBatch(
+        MaterialBatchReport(
+          batchId: newCorrelationId('materialBatch'),
+          label: widget.materialCourseName ?? 'Materiais do Moodle',
+          courseId: widget.materialCourseId,
+          failedCount: unprepared.length,
+          failureReason: dominantFailureReason(unprepared.map(failureReasonOf)),
+          fileIds: const [],
+        ),
+      );
+    }
+    emitOperationalEvent(widget.logger, 'moodle_material_retry_all_finished', {
+      'stage': 'retry_all',
+      'material_count': failed.length,
+      'retried_count': retried,
+      'unprepared_count': unprepared.length,
+      'failure_reason': lastError == null
+          ? 'none'
+          : failureReasonOf(lastError).name,
+    });
     if (!mounted) return;
     final message = lastError == null
         ? retried == 1
@@ -1488,6 +1626,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
   }
+
+  void _retryAllFromList() => unawaited(_retryAllFailedMaterials());
 
   Future<void> _dismissFailedMaterial(MaterialDownloadProgress progress) async {
     if (progress.stage == 'prepare') {
@@ -2338,6 +2478,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         onOpen: _openCachedMaterial,
         onRemove: _removeCachedMaterial,
         onRetry: widget.savedFilesOnly ? null : _retryFailedMaterial,
+        onRetryAll: widget.savedFilesOnly ? null : _retryAllFromList,
         onDismiss: _dismissFailedMaterial,
         onClear: _clearCachedMaterials,
       ),
@@ -2421,6 +2562,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           onOpen: _openCachedMaterial,
           onRemove: _removeCachedMaterial,
           onRetry: _retryFailedMaterial,
+          onRetryAll: _retryAllFromList,
           onDismiss: _dismissFailedMaterial,
           onClear: _clearCachedMaterials,
         ),
