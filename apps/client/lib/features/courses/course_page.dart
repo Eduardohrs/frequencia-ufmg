@@ -3,13 +3,16 @@ import '../settings/settings_page.dart';
 import '../settings/automatic_attendance_controller.dart';
 import '../../design/course_visuals.dart';
 import '../activities/course_workspace_page.dart';
+
 import 'dart:convert';
+
 import '../../data/automatic_checkpoint_scheduler.dart';
 import '../../data/ufmg_credential_vault.dart';
 import '../ufmg/academic_sync_host.dart';
 import '../../data/first_checkpoint.dart';
 import '../../data/campus_location.dart';
 import '../../data/academic_agenda.dart';
+
 import 'dart:async';
 import 'dart:math';
 
@@ -29,6 +32,7 @@ import '../../data/course_draft_store.dart';
 import '../../data/course_grade_snapshot.dart';
 import '../../data/python_overview_repository.dart';
 import '../../data/ufmg_sync_schedule.dart';
+import '../../data/study_plan.dart';
 import '../../design/adaptive_app_shell.dart';
 import '../../design/app_feedback.dart';
 import '../../design/app_motion.dart';
@@ -48,6 +52,7 @@ import '../ufmg/academic_sync_controller.dart';
 import '../ufmg/academic_sync_banner.dart';
 import '../ufmg/academic_sync_feedback.dart';
 import '../ufmg/schedule_pendency_review_dialog.dart';
+import '../ufmg/study_plan_page.dart';
 import 'course_editor_dialog.dart';
 import 'course_hub_page.dart';
 
@@ -72,6 +77,7 @@ class CoursePage extends StatefulWidget {
     this.scheduleGateway,
     this.sessionGateway,
     this.ufmgSessionGateway,
+    this.studyPlanSource,
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.draftStore,
@@ -105,6 +111,7 @@ class CoursePage extends StatefulWidget {
   final BackendScheduleGateway? scheduleGateway;
   final BackendSessionGateway? sessionGateway;
   final BackendUFMGSessionGateway? ufmgSessionGateway;
+  final StudyPlanSource? studyPlanSource;
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final CourseDraftStore? draftStore;
@@ -1390,6 +1397,15 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           onAcademicAccount: widget.ufmgSessionGateway == null
               ? null
               : _openUFMGConnection,
+          onStudyPlan: switch (widget.studyPlanSource) {
+            final source? => () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                settings: const RouteSettings(name: 'study_plan'),
+                builder: (_) => StudyPlanPage(source: source),
+              ),
+            ),
+            null => null,
+          },
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
             await _signOut();
