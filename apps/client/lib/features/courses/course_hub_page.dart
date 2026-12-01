@@ -14,6 +14,7 @@ import '../../backend/python_backend_transport.dart';
 import '../../data/academic_records.dart';
 import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
+import '../../data/course_diario_snapshot.dart';
 import '../../data/course_grade_snapshot.dart';
 import '../../data/course_notice_snapshot.dart';
 import '../../data/study_plan.dart';
@@ -124,6 +125,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
   List<SessionRecord> _sessions = const [];
   PythonMoodleCourseContent? _materials;
   MoodleGradeSnapshot? _grades;
+  DiarioGradeSnapshot? _diario;
   SigaCourseResult? _siga;
   MoodleNoticeSnapshot? _notices;
   bool _sessionsFailed = false;
@@ -231,6 +233,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
     // The catalog is independent: it must not block attendance and timetable.
     unawaited(_loadMaterials());
     unawaited(_loadGrades());
+    unawaited(_loadDiarioGrades());
     unawaited(_loadSigaResult());
     unawaited(_loadNotices());
     await Future.wait([
@@ -301,6 +304,22 @@ class _CourseHubPageState extends State<CourseHubPage> {
     } catch (_) {
       // The repository already logged the failure and had no saved copy:
       // grades stay hidden instead of showing an error.
+    }
+  }
+
+  int _diarioGeneration = 0;
+  Future<void> _loadDiarioGrades() async {
+    final repository = widget.gradeRepository;
+    if (repository == null) return;
+    final generation = ++_diarioGeneration;
+    try {
+      final diario = await repository.readDiarioGrades(_course.id);
+      if (!mounted || generation != _diarioGeneration) return;
+      // A snapshot from another semester never describes this course.
+      setState(() => _diario = diario?.term == _course.term ? diario : null);
+    } catch (_) {
+      // The repository already logged the failure and had no saved copy:
+      // the Diário breakdown stays hidden instead of showing an error.
     }
   }
 
@@ -928,9 +947,9 @@ class _CourseHubPageState extends State<CourseHubPage> {
     final side = Column(
       children: [
         _materialsSection(),
-        if (_grades != null || _siga != null) ...[
+        if (_grades != null || _siga != null || _diario != null) ...[
           const SizedBox(height: 28),
-          _gradesSection(_grades, _siga),
+          _gradesSection(_grades, _siga, _diario),
         ],
         if (_notices case final notices?) ...[
           const SizedBox(height: 28),
@@ -1129,7 +1148,11 @@ class _CourseHubPageState extends State<CourseHubPage> {
   // * Moodle items without a grade are folded into one "N atividades ainda
   //   sem nota" line; with no grade anywhere a single quiet line remains.
   // * Metaturma origins keep their labels and each item appears once.
-  Widget _gradesSection(MoodleGradeSnapshot? grades, SigaCourseResult? siga) {
+  Widget _gradesSection(
+    MoodleGradeSnapshot? grades,
+    SigaCourseResult? siga,
+    DiarioGradeSnapshot? diario,
+  ) {
     final gateway = _workspaceGateway;
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(
@@ -1191,14 +1214,20 @@ class _CourseHubPageState extends State<CourseHubPage> {
         ),
       );
     }
-    final anyGrade =
-        siga != null ||
+    // The Diário is the official per-assessment breakdown; it is shown as its
+    // own labeled block and is never merged or averaged with Moodle or SIGA.
+    final diarioBlock = diario == null
+        ? const <Widget>[]
+        : _diarioBlock(diario, theme, strong, muted);
+    final diarioHasContent = diarioBlock.isNotEmpty;
+    final moodleHasGrade =
         totals.any((total) => total.grade != null) ||
         (grades?.courses ?? const []).any(
           (course) => course.items.any(
             (item) => !item.isCourseTotal && item.grade != null,
           ),
         );
+    final anyGrade = siga != null || moodleHasGrade || diarioHasContent;
     final itemsAt = grades?.itemsCapturedAt;
     final sigaDetails = siga == null
         ? ''
@@ -1231,6 +1260,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
               ),
             const SizedBox(height: 12),
           ],
+          ...diarioBlock,
           if (!anyGrade) ...[
             Text(
               'Nenhuma nota publicada ainda',
@@ -1238,12 +1268,28 @@ class _CourseHubPageState extends State<CourseHubPage> {
               style: muted,
             ),
             const SizedBox(height: 12),
-          ] else
+          ] else ...[
+            if (diarioHasContent && groups.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  'Moodle',
+                  key: const Key('course-hub-grade-moodle-heading'),
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
             ...groups,
+          ],
           if (siga != null)
             Text(
               'SIGA · atualizado em ${_stamp(siga.capturedAt)}',
               key: const Key('course-hub-grade-siga-captured'),
+              style: muted,
+            ),
+          if (diario != null)
+            Text(
+              'Diário · atualizado em ${_stamp(diario.capturedAt)}',
+              key: const Key('course-hub-grade-diario-captured'),
               style: muted,
             ),
           if (grades != null)
@@ -1271,6 +1317,99 @@ class _CourseHubPageState extends State<CourseHubPage> {
       : total.isMetaturma
       ? '$label (metaturma)'
       : '$label (turma)';
+
+  /// The official Diário per-assessment breakdown, as its own labeled block.
+  /// Empty (so the block is hidden) when the Diário carries nothing to show.
+  List<Widget> _diarioBlock(
+    DiarioGradeSnapshot diario,
+    ThemeData theme,
+    TextStyle? strong,
+    TextStyle? muted,
+  ) {
+    final graded = diario.graded;
+    final ungraded = diario.ungraded;
+    final situation =
+        diario.finalSituationDescription ?? diario.finalSituationCode;
+    final absences = _diarioAbsences(diario);
+    final hasAssessments = graded.isNotEmpty || ungraded.isNotEmpty;
+    if (!hasAssessments && situation == null && absences == null) {
+      return const [];
+    }
+    return [
+      if (hasAssessments) ...[
+        Text(
+          'Avaliações (Diário)',
+          key: const Key('course-hub-grade-diario-heading'),
+          style: theme.textTheme.titleSmall,
+        ),
+        for (var index = 0; index < graded.length; index++)
+          Text(
+            _diarioAssessmentLine(graded[index]),
+            key: Key('course-hub-grade-diario-assessment-$index'),
+            style: strong,
+          ),
+        if (ungraded.isNotEmpty)
+          Text(
+            ungraded.length == 1
+                ? '1 avaliação sem nota ainda'
+                : '${ungraded.length} avaliações sem nota ainda',
+            key: const Key('course-hub-grade-diario-pending'),
+            style: muted,
+          ),
+      ],
+      if (situation != null)
+        Text(
+          'Situação no Diário: $situation',
+          key: const Key('course-hub-grade-diario-situation'),
+          style: theme.textTheme.bodyMedium,
+        ),
+      if (absences != null)
+        Text(
+          absences,
+          key: const Key('course-hub-grade-diario-absences'),
+          style: muted,
+        ),
+      const SizedBox(height: 12),
+    ];
+  }
+
+  String _diarioAssessmentLine(DiarioAssessment assessment) {
+    final buffer = StringBuffer(assessment.name);
+    buffer.write(': ${_diarioNumber(assessment.grade!)}');
+    if (assessment.maxValue != null) {
+      buffer.write('/${_diarioNumber(assessment.maxValue!)}');
+    }
+    if (assessment.weight != null) {
+      buffer.write(' · peso ${_diarioNumber(assessment.weight!)}');
+    }
+    final date = assessment.date;
+    if (date != null) {
+      buffer.write(
+        ' · ${date.day.toString().padLeft(2, '0')}/'
+        '${date.month.toString().padLeft(2, '0')}',
+      );
+    }
+    return buffer.toString();
+  }
+
+  /// The official Diário absences, never labeled as attendance. [absenceFraction]
+  /// is the fraction of course hours missed (UFMG fails at >= 0.25), shown as a
+  /// percentage of the workload so it is never read as an attendance figure.
+  String? _diarioAbsences(DiarioGradeSnapshot diario) {
+    final parts = <String>[
+      if (diario.totalFaltas != null)
+        diario.totalFaltas == 1 ? '1 falta' : '${diario.totalFaltas} faltas',
+      if (diario.absenceFraction != null)
+        '${(diario.absenceFraction! * 100).toStringAsFixed(1).replaceAll('.', ',')}'
+            '% da carga horária (limite 25%)',
+    ];
+    return parts.isEmpty ? null : 'Diário: ${parts.join(' · ')}';
+  }
+
+  /// Brazilian number: no trailing decimals for integers, comma otherwise.
+  String _diarioNumber(double value) => value == value.roundToDouble()
+      ? value.toInt().toString()
+      : value.toString().replaceAll('.', ',');
 
   String _stamp(DateTime value) {
     final local = tz.TZDateTime.from(value, _location);

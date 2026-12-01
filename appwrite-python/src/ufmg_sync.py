@@ -45,6 +45,12 @@ class _StudyPlanCapture(Protocol):
     ) -> bool: ...
 
 
+class _DiarioCapture(Protocol):
+    def capture(
+        self, token: str, enrollments: Iterable[Mapping[str, object]], *, captured_at: str
+    ) -> bool: ...
+
+
 class UFMGSyncService:
     """Run every ready import stage without fetching the same source twice."""
 
@@ -60,6 +66,7 @@ class UFMGSyncService:
         telemetry: Telemetry | None = None,
         monotonic: Callable[[], float] | None = None,
         study_plan: _StudyPlanCapture | None = None,
+        diario_grades: _DiarioCapture | None = None,
     ) -> None:
         self._sessions = sessions
         self._enrollments = enrollments
@@ -70,10 +77,11 @@ class UFMGSyncService:
         self._telemetry = telemetry
         self._monotonic = monotonic
         self._study_plan = study_plan
+        self._diario_grades = diario_grades
         self._side_work: list[Thread] = []
 
     def join_side_work(self) -> None:
-        """Wait for best-effort work started by sync_siga (the study plan)."""
+        """Wait for best-effort work started by sync_siga (study plan, Diário)."""
 
         while self._side_work:
             self._side_work.pop().join()
@@ -107,19 +115,28 @@ class UFMGSyncService:
         record_ufmg_session_success(self._sessions, user_id, session, now=now)
 
         checked_at = self._clock().astimezone(UTC)
-        # The study plan (session 55.5) is read on the same refresh, in parallel
-        # with the imports. It is best effort: capture() never raises and is
-        # bounded by its own request budget.
-        study_plan: Thread | None = None
-        if self._study_plan is not None:
-            study_plan = Thread(
-                target=self._study_plan.capture,
-                args=(session.token, enrollments),
-                kwargs={"captured_at": _timestamp(checked_at)},
-                name="siga-study-plan",
-                daemon=True,
-            )
-            study_plan.start()
+        # The study plan (session 55.5) and the Diário de Classe per-assessment
+        # grades are read on the same refresh, in parallel with the imports.
+        # Both are best effort: capture() never raises and each is bounded by
+        # its own request budget.
+        captured_at = _timestamp(checked_at)
+        side_work: list[Thread] = []
+        for capture, name in (
+            (self._study_plan, "siga-study-plan"),
+            (self._diario_grades, "siga-diario-grades"),
+        ):
+            if capture is not None:
+                side_work.append(
+                    Thread(
+                        target=capture.capture,
+                        args=(session.token, enrollments),
+                        kwargs={"captured_at": captured_at},
+                        name=name,
+                        daemon=True,
+                    )
+                )
+        for thread in side_work:
+            thread.start()
         try:
             course_result = self._timed(
                 "siga_course_import", lambda: self._courses.import_enrollments(enrollments)
@@ -133,11 +150,10 @@ class UFMGSyncService:
                 ),
             )
         finally:
-            if study_plan is not None:
-                # Joined by join_side_work() at the end of the whole sync, so a
-                # slow SIGA plan page never delays Moodle or the teaching plans
-                # that wait for this stage.
-                self._side_work.append(study_plan)
+            # Joined by join_side_work() at the end of the whole sync, so a slow
+            # SIGA plan page or Diário read never delays Moodle or the teaching
+            # plans that wait for this stage.
+            self._side_work.extend(side_work)
         _emit(
             self._telemetry,
             "academic_sync_lineage",

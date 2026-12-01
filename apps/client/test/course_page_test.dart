@@ -31,6 +31,7 @@ import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/backend/academic_sync_progress.dart';
 import 'fixtures/academic_sync_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/course_diario_snapshot.dart';
 import 'package:frequencia_ufmg/data/course_grade_snapshot.dart';
 import 'package:frequencia_ufmg/data/course_notice_snapshot.dart';
 import 'package:frequencia_ufmg/features/activities/course_workspace_page.dart';
@@ -5587,6 +5588,201 @@ void main() {
     });
   });
 
+  group('Diário grades in the course hub', () {
+    Future<void> pumpHub(
+      WidgetTester tester,
+      CourseGradeRepository? grades, {
+      StudyPlanSource? studyPlan,
+    }) async {
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: _hubPage(
+            _hubCourse(now),
+            now,
+            grades: grades,
+            studyPlan: studyPlan,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('shows the per-assessment breakdown as an official source', (
+      tester,
+    ) async {
+      await pumpHub(tester, _Grades(null, diario: _diarioSnapshot()));
+      expect(find.text('Notas'), findsOneWidget);
+      expect(find.text('Avaliações (Diário)'), findsOneWidget);
+      expect(find.text('Prova 1: 85/100 · peso 2 · 20/11'), findsOneWidget);
+      // 8,5 shows a comma decimal and no trailing zero.
+      expect(find.text('Trabalho: 8,5/10'), findsOneWidget);
+      expect(find.text('2 avaliações sem nota ainda'), findsOneWidget);
+      expect(find.text('Situação no Diário: APROVADO'), findsOneWidget);
+      // Absences shown as a share of the workload, never labeled attendance.
+      expect(
+        find.text('Diário: 4 faltas · 25,0% da carga horária (limite 25%)'),
+        findsOneWidget,
+      );
+      // The Diário absence ratio is never mislabeled as attendance.
+      expect(find.textContaining('Frequência (Diário)'), findsNothing);
+      expect(
+        find.byKey(const Key('course-hub-grade-diario-frequencia')),
+        findsNothing,
+      );
+      expect(find.text('Diário · atualizado em 21/09 11:13'), findsOneWidget);
+      expect(find.byKey(const Key('course-hub-grade-siga')), findsNothing);
+      expect(find.byKey(const Key('course-hub-grades-empty')), findsNothing);
+    });
+
+    testWidgets('keeps the SIGA final result alongside the Diário breakdown', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(null, diario: _diarioSnapshot()),
+        studyPlan: StudyPlanSource(
+          _StudyPlanReader(
+            _sigaPlan(grade: '85,0', attendance: 'S', status: 'APROVADA'),
+          ),
+        ),
+      );
+      // The official final result and the per-assessment breakdown coexist.
+      expect(find.text('Resultado no SIGA: 85,0'), findsOneWidget);
+      expect(find.text('Avaliações (Diário)'), findsOneWidget);
+    });
+
+    testWidgets('makes the Diário primary and labels Moodle secondary', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(_gradeSnapshot(), diario: _diarioSnapshot()),
+      );
+      expect(find.text('Avaliações (Diário)'), findsOneWidget);
+      expect(
+        find.byKey(const Key('course-hub-grade-moodle-heading')),
+        findsOneWidget,
+      );
+      expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+      // The two sources are never merged into one figure.
+      expect(find.textContaining('média'), findsNothing);
+    });
+
+    testWidgets('an empty Diário still shows the card without faking a grade', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(
+          null,
+          diario: _diarioSnapshot(
+            assessments: const [],
+            situationDescription: null,
+            situationCode: null,
+            totalFaltas: null,
+            absenceFraction: null,
+          ),
+        ),
+      );
+      expect(find.text('Notas'), findsOneWidget);
+      expect(
+        find.byKey(const Key('course-hub-grade-diario-heading')),
+        findsNothing,
+      );
+      expect(find.text('Nenhuma nota publicada ainda'), findsOneWidget);
+      expect(find.text('Diário · atualizado em 21/09 11:13'), findsOneWidget);
+    });
+
+    testWidgets(
+      'a Diário with no assessments still shows the Moodle grade (EPD117)',
+      (tester) async {
+        // Live case: EPD117/ESA019 return only a final situation and 0 faltas,
+        // with no assessments; EPD117 also has a graded Moodle item.
+        await pumpHub(
+          tester,
+          _Grades(
+            _gradeSnapshot(),
+            diario: _diarioSnapshot(
+              assessments: const [],
+              situationCode: null,
+              situationDescription: 'SEM RESULTADO LANCADO',
+              totalFaltas: 0,
+              absenceFraction: 0,
+            ),
+          ),
+        );
+        // Moodle still renders, clearly labeled, and the card is not broken.
+        expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
+        expect(
+          find.byKey(const Key('course-hub-grade-moodle-heading')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Situação no Diário: SEM RESULTADO LANCADO'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Diário: 0 faltas · 0,0% da carga horária (limite 25%)'),
+          findsOneWidget,
+        );
+        // No per-assessment breakdown heading, and never an empty-state.
+        expect(
+          find.byKey(const Key('course-hub-grade-diario-heading')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('course-hub-grades-empty')), findsNothing);
+      },
+    );
+
+    testWidgets('summarizes a single ungraded assessment and a bare line', (
+      tester,
+    ) async {
+      await pumpHub(
+        tester,
+        _Grades(
+          null,
+          diario: _diarioSnapshot(
+            assessments: [
+              const DiarioAssessment(name: 'Única', grade: 7, isPublic: true),
+              const DiarioAssessment(
+                name: 'Final',
+                grade: null,
+                isPublic: true,
+              ),
+            ],
+            situationCode: '1',
+            situationDescription: null,
+            totalFaltas: 1,
+            absenceFraction: null,
+          ),
+        ),
+      );
+      // No max value/weight/date -> just name and grade.
+      expect(find.text('Única: 7'), findsOneWidget);
+      expect(find.text('1 avaliação sem nota ainda'), findsOneWidget);
+      // Falls back to the situation code when there is no description.
+      expect(find.text('Situação no Diário: 1'), findsOneWidget);
+      // With no absence fraction, only the falta count is shown.
+      expect(find.text('Diário: 1 falta'), findsOneWidget);
+    });
+
+    testWidgets('ignores a Diário snapshot from another term', (tester) async {
+      await pumpHub(
+        tester,
+        _Grades(null, diario: _diarioSnapshot(term: '2026-1')),
+      );
+      expect(find.text('Notas'), findsNothing);
+    });
+
+    testWidgets('hides the breakdown when the read fails offline', (
+      tester,
+    ) async {
+      await pumpHub(tester, _Grades(null, diario: Exception('offline')));
+      expect(find.text('Notas'), findsNothing);
+    });
+  });
+
   group('Moodle notices in the course hub', () {
     Future<void> pumpHub(
       WidgetTester tester,
@@ -6869,8 +7065,9 @@ MoodleNoticeSnapshot _noticeSnapshot(
 );
 
 final class _Grades implements CourseGradeRepository {
-  _Grades(this.result);
+  _Grades(this.result, {this.diario});
   final Object? result;
+  final Object? diario;
   final requested = <String>[];
   @override
   Future<MoodleGradeSnapshot?> readMoodleGrades(String courseId) async {
@@ -6878,7 +7075,50 @@ final class _Grades implements CourseGradeRepository {
     if (result case final Exception error) throw error;
     return result as MoodleGradeSnapshot?;
   }
+
+  @override
+  Future<DiarioGradeSnapshot?> readDiarioGrades(String courseId) async {
+    if (diario case final Exception error) throw error;
+    return diario as DiarioGradeSnapshot?;
+  }
 }
+
+DiarioGradeSnapshot _diarioSnapshot({
+  List<DiarioAssessment>? assessments,
+  String? situationCode = '1',
+  String? situationDescription = 'APROVADO',
+  int? totalFaltas = 4,
+  double? absenceFraction = 0.25,
+  String term = '2026-2',
+}) => DiarioGradeSnapshot(
+  term: term,
+  capturedAt: DateTime.utc(2026, 9, 21, 14, 13),
+  assessments:
+      assessments ??
+      const [
+        DiarioAssessment(
+          name: 'Prova 1',
+          grade: 85,
+          isPublic: true,
+          maxValue: 100,
+          weight: 2,
+          dateIso: '2026-11-20T14:00:00',
+          type: 'Prova',
+        ),
+        DiarioAssessment(
+          name: 'Trabalho',
+          grade: 8.5,
+          isPublic: true,
+          maxValue: 10,
+        ),
+        DiarioAssessment(name: 'Prova 2', grade: null, isPublic: true),
+        DiarioAssessment(name: 'Final', grade: null, isPublic: false),
+      ],
+  finalSituationCode: situationCode,
+  finalSituationDescription: situationDescription,
+  totalFaltas: totalFaltas,
+  absenceFraction: absenceFraction,
+);
 
 MoodleGradeSnapshot _gradeSnapshot({
   List<MoodleGradeTotal>? totals,

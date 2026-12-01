@@ -311,6 +311,7 @@ def _parse_courses(payload: object) -> list[dict[str, object]]:
     enrollments = period.get("matriculas")
     if not isinstance(enrollments, list) or len(enrollments) > 100:
         raise ValueError
+    period_registro = _registro(period.get("numeroDoRegistro"))
     courses: list[dict[str, object]] = []
     for enrollment in enrollments:
         try:
@@ -336,6 +337,10 @@ def _parse_courses(payload: object) -> list[dict[str, object]]:
             raise ValueError from None
         if _CODE.fullmatch(code) is None or not name or len(name) > 160 or workload <= 0:
             raise ValueError
+        # The Diário de Classe grade reader needs the student registration
+        # number; it rides along best-effort and is never logged.  A missing or
+        # malformed value stays None and only disables that one reader.
+        registro = _registro(enrollment.get("numeroDoRegistro")) or period_registro
         courses.append(
             {
                 "code": code,
@@ -345,9 +350,17 @@ def _parse_courses(payload: object) -> list[dict[str, object]]:
                 "starts_on": starts_on,
                 "ends_on": ends_on,
                 "meetings": meetings,
+                "numero_do_registro": registro,
             }
         )
     return courses
+
+
+def _registro(value: object) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        return None
+    text = str(value).strip()
+    return text if re.fullmatch(r"[0-9]{1,20}", text) else None
 
 
 def _term(value: object) -> str:
