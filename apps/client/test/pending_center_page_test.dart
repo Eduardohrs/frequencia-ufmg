@@ -8,6 +8,7 @@ import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
+import 'package:frequencia_ufmg/features/notifications/pending_material_failures.dart';
 import 'package:frequencia_ufmg/features/ufmg/academic_sync_feedback.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
 
@@ -50,6 +51,7 @@ PythonMoodleDate _date() => PythonMoodleDate(
 
 void main() {
   setUpAll(tz_data.initializeTimeZones);
+  _materialTests();
 
   testWidgets('routes pending attendance and an upcoming activity', (
     tester,
@@ -813,6 +815,175 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+}
+
+void _materialTests() {
+  PendingMaterialFailure failure(
+    String id,
+    String code, {
+    String? courseId = 'course-1',
+  }) => PendingMaterialFailure(
+    id: '2026-2/3701/$id',
+    name: '$id.pdf',
+    code: code,
+    courseId: courseId,
+  );
+
+  Widget page({
+    required Future<List<PendingMaterialFailure>> Function() load,
+    required List<String> calls,
+    bool canOpen = true,
+    _Logger? logger,
+  }) => MaterialApp(
+    home: PendingCenterPage(
+      courses: [_course()],
+      sessionsByCourse: const {},
+      datesByCourse: const {},
+      now: () => _now,
+      logger: logger ?? _Logger(),
+      onOpenAttendance: (_, _) async {},
+      onOpenDate: (_, _) async {},
+      onOpenCalendar: () async {},
+      onOpenSyncIssue: () async => calls.add('sync'),
+      onReviewSchedules: (_) async {},
+      loadMaterialFailures: load,
+      onOpenMaterials: canOpen
+          ? (courseId, {required retry}) async =>
+                calls.add('materials:$courseId:$retry')
+          : null,
+    ),
+  );
+
+  testWidgets('groups failed files per discipline with one batch retry', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    var loads = 0;
+    await tester.pumpWidget(
+      page(
+        calls: calls,
+        load: () async {
+          loads++;
+          return [
+            failure('a', 'unavailable'),
+            failure('b', 'io_failure'),
+            failure('c', 'upstream_404', courseId: null),
+            failure('d', 'no_files', courseId: 'removed-course'),
+          ];
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Arquivos'), findsOneWidget);
+    expect(find.text('Tudo em dia.'), findsNothing);
+    expect(find.text('POO'), findsOneWidget);
+    expect(
+      find.text(
+        '2 arquivos não baixados · Sem conexão. Tente novamente quando estiver online.',
+      ),
+      findsOneWidget,
+    );
+    // Unknown discipline joins the files without one; nothing to retry.
+    expect(find.text('Outros materiais'), findsOneWidget);
+    expect(
+      find.text('2 arquivos não baixados · Não estão mais no Moodle.'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('pending-center-files-retry-other')),
+      findsNothing,
+    );
+    await tester.tap(
+      find.byKey(const Key('pending-center-files-retry-course-1')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pending-center-files-other')));
+    await tester.pumpAndSettle();
+    expect(calls, ['materials:course-1:true', 'materials:null:false']);
+    expect(loads, 3);
+  });
+
+  testWidgets('a rejected token offers reconnect next to the retry', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    await tester.pumpWidget(
+      page(
+        calls: calls,
+        load: () async => [
+          failure('a', 'upstream_403'),
+          failure('b', 'unavailable'),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('2 arquivos não baixados · Reconecte a conta UFMG.'),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const Key('pending-center-files-reconnect-course-1')),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, ['sync']);
+    expect(
+      find.byKey(const Key('pending-center-files-retry-course-1')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('single files read naturally and other causes ask to retry', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      page(
+        calls: [],
+        canOpen: false,
+        load: () async => [
+          failure('a', 'upstream_410', courseId: null),
+          failure('b', 'body_too_large'),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1 arquivo não baixado · Não está mais no Moodle.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('1 arquivo não baixado · Tente novamente.'),
+      findsOneWidget,
+    );
+    // Without a materials route there is no retry or navigation.
+    expect(
+      find.byKey(const Key('pending-center-files-retry-course-1')),
+      findsNothing,
+    );
+    final tile = tester.widget<ListTile>(
+      find.descendant(
+        of: find.byKey(const Key('pending-center-files-course-1')),
+        matching: find.byType(ListTile),
+      ),
+    );
+    expect(tile.onTap, isNull);
+  });
+
+  testWidgets('an unreadable failure list keeps the center usable', (
+    tester,
+  ) async {
+    final logger = _Logger();
+    await tester.pumpWidget(
+      page(
+        calls: [],
+        logger: logger,
+        load: () async => throw StateError('disk'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Arquivos'), findsNothing);
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+    expect(logger.errors, ['pending_center_materials']);
+  });
 }
 
 final class _Logger implements AppLogger {

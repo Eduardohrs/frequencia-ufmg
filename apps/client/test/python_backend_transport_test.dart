@@ -3345,6 +3345,32 @@ void main() {
     );
   });
 
+  for (final code in [
+    'activity_snapshot_missing',
+    'course_moodle_not_linked',
+  ]) {
+    test('maps $code to the expected-absence notSynced error', () async {
+      final transport = PythonBackendTransport(
+        endpoint: Uri.parse('https://backend.example'),
+        tokens: _Tokens(),
+        client: MockClient(
+          (_) async => http.Response(jsonEncode({'error': code}), 409),
+        ),
+      );
+
+      await expectLater(
+        transport.workspace.loadCourseActivitySnapshot('course-1'),
+        throwsA(
+          isA<PythonBackendException>().having(
+            (error) => error.code,
+            'code',
+            PythonBackendError.notSynced,
+          ),
+        ),
+      );
+    });
+  }
+
   test('maps course_code_conflict to duplicateCourse', () async {
     final transport = PythonBackendTransport(
       endpoint: Uri.parse('https://backend.example'),

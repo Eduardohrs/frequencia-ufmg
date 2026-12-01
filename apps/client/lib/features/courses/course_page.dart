@@ -39,6 +39,7 @@ import '../../observability/operation_diagnostics.dart';
 import '../attendance/absence_dashboard_page.dart';
 import '../attendance/attendance_page.dart';
 import '../notifications/pending_center_page.dart';
+import '../notifications/pending_material_failures.dart';
 import '../schedule/calendar_exceptions_page.dart';
 import '../schedule/general_calendar_page.dart';
 import '../ufmg/ufmg_connection_page.dart';
@@ -1609,10 +1610,45 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           onOpenCalendar: _openGeneralCalendar,
           onOpenSyncIssue: _openUFMGConnection,
           onReviewSchedules: _reviewSchedulePendencies,
+          loadMaterialFailures: scheduleGateway == null
+              ? null
+              : () => loadPendingMaterialFailures(
+                  userId: widget.user.id,
+                  courses: _courses,
+                  logger: widget.logger,
+                ),
+          onOpenMaterials: scheduleGateway == null
+              ? null
+              : _openMaterialsFromPending,
         ),
       ),
     );
     if (mounted) await _load();
+  }
+
+  /// Avisos → materials of the failed files' discipline (or all materials
+  /// for files without one), optionally retrying them as one batch.
+  Future<void> _openMaterialsFromPending(
+    String? courseId, {
+    required bool retry,
+  }) async {
+    final course = _courses.where((item) => item.id == courseId).firstOrNull;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => UFMGConnectionPage(
+          gateway: widget.ufmgSessionGateway!,
+          logger: widget.logger,
+          userId: widget.user.id,
+          academicSync: _academicSync,
+          view: course == null ? UFMGView.materials : UFMGView.account,
+          materialCourseId: course?.id,
+          materialCourseCode: course?.code,
+          materialCourseName: course?.displayName,
+          materialCourseTerm: course?.term,
+          retryFailedOnLoad: retry,
+        ),
+      ),
+    );
   }
 
   Future<void> _reviewSchedulePendencies([String? pendencyId]) async {

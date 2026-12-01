@@ -804,6 +804,112 @@ void main() {
   );
 
   testWidgets(
+    'CW11: a course without Moodle snapshot is an empty section, not a failure',
+    (tester) async {
+      final gateway = _Gateway()
+        ..readError = const PythonBackendException(
+          PythonBackendError.notSynced,
+        );
+      final store = _Logs();
+      await tester.pumpWidget(_app(gateway, store, onConnect: () async {}));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Nenhuma atividade disponível nesta disciplina.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Não foi possível'), findsNothing);
+      expect(find.text('Tentar novamente'), findsNothing);
+      expect(find.text('Conexão UFMG'), findsNothing);
+      expect(
+        store.documents.any(
+          (d) =>
+              d['event'] == 'course_workspace_read_absent' &&
+              d.toString().contains('notSynced'),
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'CW11: no network says so, keeps the saved copy and offers only retry',
+    (tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final gateway = _Gateway()
+        ..readError = const PythonBackendException(
+          PythonBackendError.unavailable,
+        );
+      final store = _Logs();
+      await tester.pumpWidget(
+        _app(gateway, store, userId: 'offline-user', onConnect: () async {}),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Sem conexão e ainda não há dados salvos desta seção.'),
+        findsOneWidget,
+      );
+      expect(find.text('Conexão UFMG'), findsNothing);
+      gateway.readError = null;
+      await tester.tap(find.text('Tentar novamente'));
+      await tester.pumpAndSettle();
+      expect(find.text('Protótipo'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      gateway.readError = const PythonBackendException(
+        PythonBackendError.timeout,
+      );
+      await tester.pumpWidget(
+        _app(gateway, store, userId: 'offline-user', onConnect: () async {}),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Sem conexão. Exibindo a última cópia salva.'),
+        findsOneWidget,
+      );
+      expect(find.text('Protótipo'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CW11: a rejected Moodle token asks to reconnect, with or without a copy',
+    (tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final gateway = _Gateway()
+        ..readError = const PythonBackendException(
+          PythonBackendError.moodleAuthorizationRequired,
+        );
+      final store = _Logs();
+      await tester.pumpWidget(
+        _app(gateway, store, userId: 'auth-user', onConnect: () async {}),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Reconecte a conta UFMG para carregar esta seção.'),
+        findsOneWidget,
+      );
+      gateway.readError = null;
+      await tester.tap(find.text('Tentar novamente'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      gateway.readError = const PythonBackendException(
+        PythonBackendError.ufmgReauthenticationRequired,
+      );
+      await tester.pumpWidget(
+        _app(gateway, store, userId: 'auth-user', onConnect: () async {}),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Reconecte a conta UFMG para atualizar. Exibindo a última cópia salva.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Conexão UFMG'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'CW28: offline dates tab without any cached snapshot still reports a failure',
     (tester) async {
       final gateway = _Gateway()..datesError = StateError('offline');

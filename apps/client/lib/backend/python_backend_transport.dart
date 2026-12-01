@@ -16,6 +16,9 @@ enum PythonBackendError {
   invalidResponse,
   jobUnobserved,
   moodleAuthorizationRequired,
+
+  /// Expected absence: the course has no Moodle snapshot or link yet.
+  notSynced,
   rateLimited,
   replayed,
   scheduleConflict,
@@ -3889,6 +3892,11 @@ final class PythonBackendTransport
         PythonBackendError.destructiveConflict,
         destructiveSessions: destructiveSessions,
       );
+    }
+    if (status == 409 &&
+        (error == 'activity_snapshot_missing' ||
+            error == 'course_moodle_not_linked')) {
+      return const PythonBackendException(PythonBackendError.notSynced);
     }
     if (status == 409 && error == 'schedule_overlap') {
       return const PythonBackendException(PythonBackendError.scheduleConflict);

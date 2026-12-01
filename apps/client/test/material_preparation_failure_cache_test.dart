@@ -64,6 +64,51 @@ void main() {
     expect(await cache.read('user-1'), isEmpty);
   });
 
+  test('records a batch at once and keeps only the newest 200', () async {
+    final cache = MaterialPreparationFailureCache();
+    await cache.recordAll('user-1', const []);
+    expect(await cache.read('user-1'), isEmpty);
+    await cache.record('user-1', record('2026-2/3701/1'));
+    await cache.recordAll('user-1', [
+      for (var i = 1; i <= 205; i++) record('2026-2/3701/$i', code: 'timeout'),
+    ]);
+    final stored = await cache.read('user-1');
+    expect(stored, hasLength(200));
+    expect(stored.first.materialId, '2026-2/3701/6');
+    expect(stored.last.materialId, '2026-2/3701/205');
+    expect(stored.every((item) => item.code == 'timeout'), isTrue);
+  });
+
+  test('concurrent updates never overwrite each other', () async {
+    final cache = MaterialPreparationFailureCache();
+    await cache.record('user-1', record('2026-2/3701/102'));
+    await Future.wait([
+      cache.remove('user-1', '2026-2/3701/102'),
+      cache.recordAll('user-1', [record('2026-2/3701/104')]),
+      cache.record('user-1', record('2026-2/3701/105')),
+    ]);
+    expect((await cache.read('user-1')).map((r) => r.materialId), [
+      '2026-2/3701/104',
+      '2026-2/3701/105',
+    ]);
+  });
+
+  test('a failed update does not block the next one', () async {
+    final prefs = InMemorySharedPreferencesAsync.empty();
+    SharedPreferencesAsyncPlatform.instance = prefs;
+    await prefs.setString(
+      'material_preparation_failures.v1.user-1',
+      'not json',
+      const SharedPreferencesOptions(),
+    );
+    final cache = MaterialPreparationFailureCache();
+    final broken = cache.record('user-1', record('2026-2/3701/102'));
+    final next = cache.record('user-2', record('2026-2/3701/102'));
+    await expectLater(broken, throwsFormatException);
+    await next;
+    expect(await cache.read('user-2'), hasLength(1));
+  });
+
   test('keeps users isolated', () async {
     final cache = MaterialPreparationFailureCache();
     await cache.record('user-1', record('2026-2/3701/102'));

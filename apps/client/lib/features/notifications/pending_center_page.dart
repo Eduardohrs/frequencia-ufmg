@@ -7,10 +7,12 @@ import '../../backend/python_backend_transport.dart';
 import '../../data/academic_agenda.dart';
 import '../../data/academic_records.dart';
 import '../../data/calendar_status.dart';
+import '../../data/failure_reason.dart';
 import '../../design/app_feedback.dart';
 import '../../design/adaptive_app_shell.dart';
 import '../../observability/app_logger.dart';
 import '../ufmg/academic_sync_feedback.dart';
+import 'pending_material_failures.dart';
 
 typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
 typedef PendingDateItem = ({CourseRecord course, AgendaEntry entry});
@@ -57,6 +59,8 @@ class PendingCenterPage extends StatefulWidget {
     this.syncIssues = const [],
     this.unavailableDateCourses = const {},
     this.isLocalCopy = false,
+    this.loadMaterialFailures,
+    this.onOpenMaterials,
     super.key,
   });
 
@@ -79,6 +83,14 @@ class PendingCenterPage extends StatefulWidget {
   final Future<PendingSessionLoadResult> Function()? loadSessions;
   final bool loadSessionsOnOpen;
 
+  /// Device-only failed files; read on open and after every resolution.
+  final Future<List<PendingMaterialFailure>> Function()? loadMaterialFailures;
+
+  /// Opens the materials of a discipline (null: files without one), retrying
+  /// all of its failed files once when [retry] is set.
+  final Future<void> Function(String? courseId, {required bool retry})?
+  onOpenMaterials;
+
   @override
   State<PendingCenterPage> createState() => _PendingCenterPageState();
 }
@@ -95,6 +107,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
     for (final entry in widget.sessionsByCourse.entries)
       entry.key: List<SessionRecord>.of(entry.value),
   };
+  List<PendingMaterialFailure> _materialFailures = const [];
   bool _loadingSchedules = false;
   bool _scheduleLoadFailed = false;
   bool _loadingSessions = false;
@@ -106,7 +119,66 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   void initState() {
     super.initState();
     unawaited(_loadSchedules());
+    unawaited(_loadMaterialFailures());
     if (widget.loadSessionsOnOpen) unawaited(_refreshSessions());
+  }
+
+  Future<void> _loadMaterialFailures() async {
+    final load = widget.loadMaterialFailures;
+    if (load == null) return;
+    try {
+      final failures = await load();
+      if (mounted) setState(() => _materialFailures = failures);
+    } catch (error, stack) {
+      unawaited(
+        widget.logger
+            .recordError(error, stack, context: 'pending_center_materials')
+            .catchError((_) => null),
+      );
+    }
+  }
+
+  Future<void> _openMaterials(String? courseId, {required bool retry}) async {
+    await widget.onOpenMaterials!(courseId, retry: retry);
+    if (mounted) await _loadMaterialFailures();
+  }
+
+  /// One entry per discipline: the batch, not each file, is the pending item.
+  List<({String? courseId, List<PendingMaterialFailure> files})>
+  _materialGroups() {
+    final groups = <String?, List<PendingMaterialFailure>>{};
+    for (final failure in _materialFailures) {
+      final known = _courses.any((course) => course.id == failure.courseId);
+      (groups[known ? failure.courseId : null] ??= []).add(failure);
+    }
+    return [
+      for (final entry in groups.entries)
+        (courseId: entry.key, files: entry.value),
+    ];
+  }
+
+  String _materialGroupTitle(String? courseId) =>
+      _courses
+          .where((course) => course.id == courseId)
+          .firstOrNull
+          ?.displayName ??
+      'Outros materiais';
+
+  String _materialGroupDescription(List<PendingMaterialFailure> files) {
+    final reasons = {for (final file in files) failureReasonForCode(file.code)};
+    final count = files.length == 1
+        ? '1 arquivo não baixado'
+        : '${files.length} arquivos não baixados';
+    final next = reasons.contains(FailureReason.authentication)
+        ? 'Reconecte a conta UFMG.'
+        : reasons.contains(FailureReason.network)
+        ? 'Sem conexão. Tente novamente quando estiver online.'
+        : reasons.length == 1 && reasons.contains(FailureReason.absent)
+        ? (files.length == 1
+              ? 'Não está mais no Moodle.'
+              : 'Não estão mais no Moodle.')
+        : 'Tente novamente.';
+    return '$count · $next';
   }
 
   Future<void> _refreshSessions() async {
@@ -191,7 +263,11 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   /// flow returns. Global navigation may have closed Avisos meanwhile.
   Future<void> _refreshAll() async {
     if (!mounted) return;
-    await Future.wait([_loadSchedules(), _refreshSessions()]);
+    await Future.wait([
+      _loadSchedules(),
+      _refreshSessions(),
+      _loadMaterialFailures(),
+    ]);
   }
 
   Future<void> _reviewSchedules(String? pendencyId) async {
@@ -291,11 +367,55 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
         _ => 'Abra o resultado para ver o próximo passo.',
       };
 
+  Widget _materialGroupCard(
+    String? courseId,
+    List<PendingMaterialFailure> files,
+  ) {
+    final reasons = {for (final file in files) failureReasonForCode(file.code)};
+    final open = widget.onOpenMaterials;
+    final key = courseId ?? 'other';
+    return Card(
+      key: Key('pending-center-files-$key'),
+      child: ListTile(
+        leading: const Icon(Icons.file_download_off_outlined),
+        title: Text(_materialGroupTitle(courseId)),
+        subtitle: Text(_materialGroupDescription(files)),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // A rejected Moodle token needs the account first; the retry
+            // stays next to it for after reconnecting.
+            if (reasons.contains(FailureReason.authentication))
+              TextButton(
+                key: Key('pending-center-files-reconnect-$key'),
+                onPressed: () => unawaited(_openSyncIssue()),
+                child: const Text('Reconectar'),
+              ),
+            if (open != null &&
+                reasons.any((reason) => reason != FailureReason.absent))
+              IconButton(
+                key: Key('pending-center-files-retry-$key'),
+                tooltip: 'Tentar novamente',
+                onPressed: () =>
+                    unawaited(_openMaterials(courseId, retry: true)),
+                icon: const Icon(Icons.refresh),
+              ),
+          ],
+        ),
+        onTap: open == null
+            ? null
+            : () => unawaited(_openMaterials(courseId, retry: false)),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final attendance = _attendancePendencies();
     final upcoming = _upcomingDates();
+    final materialGroups = _materialGroups();
     final hasActionable =
+        materialGroups.isNotEmpty ||
         attendance.isNotEmpty ||
         _schedulePendencies.isNotEmpty ||
         _visibleSyncIssues.isNotEmpty ||
@@ -427,6 +547,11 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
                   onTap: () => unawaited(_openAttendance(item)),
                 ),
               ),
+          ],
+          if (materialGroups.isNotEmpty) ...[
+            _SectionTitle('Arquivos'),
+            for (final group in materialGroups)
+              _materialGroupCard(group.courseId, group.files),
           ],
           if (upcoming.isNotEmpty) ...[
             _SectionTitle('Nos próximos 7 dias'),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/failure_reason.dart';
 import '../../data/material_file_cache.dart';
 
 final class MaterialCacheCard extends StatelessWidget {
@@ -68,7 +69,11 @@ final class MaterialCacheCard extends StatelessWidget {
                   ? Wrap(
                       spacing: 4,
                       children: [
-                        if (onRetry != null)
+                        // A file no longer in Moodle is an expected absence:
+                        // retrying cannot help, dismissing does.
+                        if (onRetry != null &&
+                            failureReasonForCode(download.failureCode) !=
+                                FailureReason.absent)
                           IconButton(
                             key: Key('material-download-retry-${download.id}'),
                             tooltip: 'Tentar novamente',
@@ -133,7 +138,12 @@ String _downloadLabel(MaterialDownloadProgress download) =>
 
 String _failureLabel(String code) => switch (code) {
   'timeout' => 'Falhou: o Moodle demorou para responder',
-  'io_failure' => 'Falhou: conexão interrompida',
+  'io_failure' || 'incomplete_body' => 'Falhou: conexão interrompida',
+  'unavailable' || 'ufmgUnavailable' => 'Falhou: sem conexão com a UFMG',
+  _ when failureReasonForCode(code) == FailureReason.authentication =>
+    'Falhou: reconecte a conta UFMG',
+  _ when failureReasonForCode(code) == FailureReason.absent =>
+    'Não está mais no Moodle',
   'body_too_large' || 'declared_too_large' => 'Falhou: arquivo acima do limite',
   'directory_failure' => 'Falhou: armazenamento indisponível',
   'foreground_failure' => 'Falhou: execução em segundo plano bloqueada',

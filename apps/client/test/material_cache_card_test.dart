@@ -59,4 +59,60 @@ void main() {
     await tester.tap(find.byKey(const Key('material-download-dismiss-failed')));
     expect(dismissed?.id, 'failed');
   });
+
+  testWidgets('labels each failure by what the user can do about it', (
+    tester,
+  ) async {
+    MaterialDownloadProgress failed(String code) => MaterialDownloadProgress(
+      id: code,
+      name: '$code.pdf',
+      state: MaterialDownloadState.failed,
+      downloaded: 0,
+      total: 0,
+      failureCode: code,
+    );
+    final retried = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MaterialCacheCard(
+              files: const [],
+              downloads: [
+                failed('unavailable'),
+                failed('incomplete_body'),
+                failed('moodleAuthorizationRequired'),
+                failed('upstream_403'),
+                failed('upstream_404'),
+                failed('StateError'),
+              ],
+              onOpen: (_) {},
+              onRemove: (_) {},
+              onRetry: (download) => retried.add(download.id),
+              onDismiss: (_) {},
+              onClear: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Falhou: sem conexão com a UFMG'), findsOneWidget);
+    expect(find.text('Falhou: conexão interrompida'), findsOneWidget);
+    expect(find.text('Falhou: reconecte a conta UFMG'), findsNWidgets(2));
+    expect(find.text('Não está mais no Moodle'), findsOneWidget);
+    expect(find.text('Falhou: motivo indisponível'), findsOneWidget);
+    // Expected absence: dismiss only, no retry that cannot succeed.
+    expect(
+      find.byKey(const Key('material-download-retry-upstream_404')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('material-download-dismiss-upstream_404')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const Key('material-download-retry-upstream_403')),
+    );
+    expect(retried, ['upstream_403']);
+  });
 }
