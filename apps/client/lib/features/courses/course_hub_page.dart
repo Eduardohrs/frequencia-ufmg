@@ -1,17 +1,21 @@
 import 'package:flutter/foundation.dart';
+
 import '../../data/python_overview_repository.dart';
 import '../../data/academic_agenda.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timezone/timezone.dart' as tz;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../backend/python_backend_transport.dart';
 import '../../data/academic_records.dart';
 import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
 import '../../data/course_grade_snapshot.dart';
+import '../../data/course_notice_snapshot.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../design/attendance_progress_bar.dart';
 import '../../design/app_theme.dart';
@@ -59,6 +63,8 @@ class CourseHubPage extends StatefulWidget {
     this.androidOfflineQueueEnabled = false,
     this.materialsLoadTimeout = const Duration(seconds: 20),
     this.gradeRepository,
+    this.noticeRepository,
+    this.openExternalUri,
     super.key,
   });
 
@@ -94,6 +100,12 @@ class CourseHubPage extends StatefulWidget {
   /// Saved Moodle grades; `null` hides the grade card entirely.
   final CourseGradeRepository? gradeRepository;
 
+  /// Saved Moodle announcements; `null` hides the "Avisos" card entirely.
+  final CourseNoticeRepository? noticeRepository;
+
+  /// Opens a Moodle page outside the app (defaults to the system browser).
+  final Future<bool> Function(Uri uri)? openExternalUri;
+
   @override
   State<CourseHubPage> createState() => _CourseHubPageState();
 }
@@ -103,6 +115,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
   List<SessionRecord> _sessions = const [];
   PythonMoodleCourseContent? _materials;
   MoodleGradeSnapshot? _grades;
+  MoodleNoticeSnapshot? _notices;
   bool _sessionsFailed = false;
   bool _courseFailed = false;
   bool _loading = true;
@@ -208,6 +221,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
     // The catalog is independent: it must not block attendance and timetable.
     unawaited(_loadMaterials());
     unawaited(_loadGrades());
+    unawaited(_loadNotices());
     await Future.wait([
       if (refresh && widget.refreshOverview != null)
         _readSection(
@@ -277,6 +291,39 @@ class _CourseHubPageState extends State<CourseHubPage> {
       // The repository already logged the failure and had no saved copy:
       // grades stay hidden instead of showing an error.
     }
+  }
+
+  int _noticeGeneration = 0;
+  Future<void> _loadNotices() async {
+    final repository = widget.noticeRepository;
+    if (repository == null) return;
+    final generation = ++_noticeGeneration;
+    try {
+      final notices = await repository.readMoodleNotices(_course.id);
+      if (!mounted || generation != _noticeGeneration) return;
+      // A snapshot from another semester never describes this course.
+      setState(() => _notices = notices?.term == _course.term ? notices : null);
+    } catch (_) {
+      // The repository already logged the failure and had no saved copy:
+      // announcements stay hidden instead of showing an error.
+    }
+  }
+
+  Future<void> _openNotice(MoodleNotice notice) async {
+    _logNavigation('moodle_notice');
+    final launcher = widget.openExternalUri ?? _openExternalUri;
+    var opened = false;
+    try {
+      opened = await launcher(notice.url);
+    } catch (_) {
+      opened = false;
+    }
+    if (opened || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Não foi possível abrir o aviso no Moodle.'),
+      ),
+    );
   }
 
   int _catalogGeneration = 0;
@@ -853,6 +900,15 @@ class _CourseHubPageState extends State<CourseHubPage> {
         if (_grades case final grades?) ...[
           const SizedBox(height: 28),
           _gradesSection(grades),
+        ],
+        if (_notices case final notices?) ...[
+          const SizedBox(height: 28),
+          _NoticesSection(
+            key: const Key('course-hub-notices'),
+            snapshot: notices,
+            stamp: _stamp,
+            onOpen: _openNotice,
+          ),
         ],
       ],
     );
@@ -1481,6 +1537,189 @@ class _GradeItemRow extends StatelessWidget {
     );
   }
 }
+
+class _NoticesSection extends StatefulWidget {
+  const _NoticesSection({
+    required this.snapshot,
+    required this.stamp,
+    required this.onOpen,
+    super.key,
+  });
+  final MoodleNoticeSnapshot snapshot;
+  final String Function(DateTime) stamp;
+  final Future<void> Function(MoodleNotice) onOpen;
+
+  /// Notices shown before "Mostrar todos"; pinned ones come first.
+  static const preview = 5;
+
+  @override
+  State<_NoticesSection> createState() => _NoticesSectionState();
+}
+
+class _NoticesSectionState extends State<_NoticesSection> {
+  bool _showAll = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final notices = widget.snapshot.notices;
+    final visible = _showAll
+        ? notices
+        : notices.take(_NoticesSection.preview).toList();
+    final muted = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _SectionHeading(
+            eyebrow: 'Moodle',
+            title: 'Avisos',
+            action: SizedBox.shrink(),
+          ),
+          const SizedBox(height: 12),
+          if (notices.isEmpty)
+            Text(
+              'Nenhum aviso publicado no Moodle',
+              key: const Key('course-hub-notices-empty'),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          for (final notice in visible)
+            _NoticeTile(
+              key: Key(
+                'course-hub-notice-${notice.moodleCourseId}-${notice.discussionId}',
+              ),
+              notice: notice,
+              stamp: widget.stamp,
+              onOpen: () => widget.onOpen(notice),
+            ),
+          if (notices.length > _NoticesSection.preview)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const Key('course-hub-notices-toggle'),
+                onPressed: () => setState(() => _showAll = !_showAll),
+                child: Text(
+                  _showAll
+                      ? 'Mostrar menos avisos'
+                      : 'Mostrar todos os ${notices.length} avisos',
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            'Moodle · atualizado em ${widget.stamp(widget.snapshot.capturedAt)}',
+            key: const Key('course-hub-notices-captured'),
+            style: muted,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoticeTile extends StatefulWidget {
+  const _NoticeTile({
+    required this.notice,
+    required this.stamp,
+    required this.onOpen,
+    super.key,
+  });
+  final MoodleNotice notice;
+  final String Function(DateTime) stamp;
+  final VoidCallback onOpen;
+
+  /// Texts longer than this can be expanded beyond three lines.
+  static const collapsibleLength = 160;
+
+  @override
+  State<_NoticeTile> createState() => _NoticeTileState();
+}
+
+class _NoticeTileState extends State<_NoticeTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final notice = widget.notice;
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final details = [
+      ?notice.author,
+      widget.stamp(notice.created),
+      if (notice.isMetaturma) 'metaturma',
+      if (notice.hasAttachment) 'com anexo',
+    ].join(' · ');
+    final collapsible = notice.text.length > _NoticeTile.collapsibleLength;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (notice.pinned)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.push_pin_outlined,
+                    size: 14,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Fixado',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Text(
+            notice.subject ?? 'Aviso sem assunto',
+            style: theme.textTheme.bodyLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Text(details, style: muted),
+          if (notice.text.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              notice.text,
+              maxLines: _expanded ? null : 3,
+              overflow: _expanded ? null : TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium,
+            ),
+          ],
+          Wrap(
+            spacing: 4,
+            children: [
+              if (collapsible)
+                TextButton(
+                  key: Key('course-hub-notice-expand-${notice.discussionId}'),
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  child: Text(_expanded ? 'Mostrar menos' : 'Mostrar mais'),
+                ),
+              TextButton.icon(
+                key: Key('course-hub-notice-open-${notice.discussionId}'),
+                onPressed: widget.onOpen,
+                icon: const Icon(Icons.open_in_new, size: 16),
+                label: const Text('Abrir no Moodle'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<bool> _openExternalUri(Uri uri) =>
+    launchUrl(uri, mode: LaunchMode.externalApplication);
 
 String _clock(int minutes) =>
     '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';

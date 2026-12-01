@@ -96,6 +96,10 @@ from moodle_material_catalog_repository import (  # noqa: E402
     MoodleMaterialCatalogRepository,
 )
 from moodle_mobile_capability import MoodleMobileCapabilityService  # noqa: E402
+from moodle_notice_snapshot import (  # noqa: E402
+    MoodleNoticeSnapshotRepository,
+    MoodleNoticeSnapshotService,
+)
 from moodle_structured_dates import (  # noqa: E402
     InvalidMoodleResponse,
     MoodleStructuredDatesClient,
@@ -2726,6 +2730,14 @@ def _moodle_grade_sync(firestore: Any, client: Any, tokens: Any, telemetry: Any 
     return lambda uid, now, content=None: service.sync(uid, now=now, content=content)
 
 
+def _moodle_notice_sync(firestore: Any, client: Any, tokens: Any, telemetry: Any = None) -> Any:
+    """Build the best-effort Moodle course-announcement snapshot stage for one sync."""
+    service = MoodleNoticeSnapshotService(
+        client, tokens, MoodleNoticeSnapshotRepository(firestore), telemetry=telemetry
+    )
+    return lambda uid, now, content=None: service.sync(uid, now=now, content=content)
+
+
 def _moodle_sync_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None, *, force: bool = False
 ) -> MoodleSyncService:
@@ -2789,6 +2801,7 @@ def _moodle_sync_service(
             discovered=_discovered_courses(content),
         ),
         grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
+        notice_sync=_moodle_notice_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,
@@ -2893,6 +2906,7 @@ def _unified_academic_sync_service(
             discovered=_discovered_courses(content),
         ),
         grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
+        notice_sync=_moodle_notice_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,

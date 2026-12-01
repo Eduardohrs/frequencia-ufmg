@@ -105,6 +105,7 @@ final class FirestoreCourseRepository implements CourseRepository {
         'teachingPlans',
         'activitySnapshots',
         'gradeSnapshots',
+        'noticeSnapshots',
       ];
       final fields = <String, Object>{
         'operation_id': currentOperationId!,
