@@ -484,6 +484,20 @@ service cloud.firestore {
         && resource.data.expiresAt <= request.time;
     }
 
+    // Last successful SIGA read; lets background syncs reuse enrollment and
+    // schedules until the next refresh is due.
+    match /users/{userId}/sigaState/{stateId} {
+      allow get: if owns(userId) && stateId == 'current';
+      allow create, update: if owns(userId) && stateId == 'current'
+        && hasExactFields(request.resource.data, ['schemaVersion', 'checkedAt', 'nextAutomaticSyncAt'])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.checkedAt is timestamp
+        && request.resource.data.checkedAt <= request.time + duration.value(5, 'm')
+        && request.resource.data.nextAutomaticSyncAt is timestamp
+        && request.resource.data.nextAutomaticSyncAt > request.resource.data.checkedAt;
+      allow delete: if owns(userId);
+    }
+
     match /users/{userId}/logs/{logId} {
       allow read: if owns(userId);
       allow create: if owns(userId)

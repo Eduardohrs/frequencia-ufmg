@@ -114,6 +114,25 @@ def _validate_previous(previous: object, term: str) -> dict[str, Any] | None:
     return previous
 
 
+class _LazyUFMGSession:
+    """Load the saved UFMG session on first use of its token, at most once."""
+
+    def __init__(self, sessions: Any, user_id: str, now: int) -> None:
+        self._sessions = sessions
+        self._user_id = user_id
+        self._now = now
+        self._session: UFMGSession | None = None
+
+    @property
+    def token(self) -> str:
+        if self._session is None:
+            session = self._sessions.load(self._user_id, now=self._now)
+            if session is None:
+                raise UFMGReauthenticationRequired("UFMG reauthentication required")
+            self._session = session
+        return self._session.token
+
+
 def _snapshot_by_source(previous: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     if previous is None:
         return {}
@@ -314,7 +333,7 @@ class CourseActivityService:
         course_id: str,
         now: int,
         discovered: dict[str, dict[str, object]] | None = None,
-    ) -> tuple[dict[str, Any], UFMGSession, int]:
+    ) -> tuple[dict[str, Any], "_LazyUFMGSession", int]:
         course = self._courses.get_course(course_id)
         entry: dict[str, object] | None = None
         if discovered is not None:
@@ -334,10 +353,12 @@ class CourseActivityService:
             or entry.get("moodle_course_id") is None
         ):
             raise CourseMoodleNotLinked("course Moodle link unavailable")
-        session = self._sessions.load(user_id, now=now)
-        if session is None:
-            raise UFMGReauthenticationRequired("UFMG reauthentication required")
-        return course, session, int(str(entry["moodle_course_id"]))
+        # Loaded only if a step really needs the UFMG SSO session (activity
+        # index without shared discovery, or change detection without a
+        # mobile token). Token-only syncs keep working after the LTPA expires.
+        return course, _LazyUFMGSession(self._sessions, user_id, now), int(
+            str(entry["moodle_course_id"])
+        )
 
     def sync_snapshots(
         self,
@@ -1475,7 +1496,7 @@ class CourseActivityService:
     def _activity_index(
         self,
         course: dict[str, Any],
-        session: UFMGSession,
+        session: "_LazyUFMGSession",
         moodle_id: int,
         discovered_entry: dict[str, object] | None = None,
     ) -> dict[str, object]:

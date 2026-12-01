@@ -3,6 +3,7 @@ import 'schedule_pendency_review_dialog.dart';
 import '../../design/course_visuals.dart';
 import '../../data/material_scope_cache.dart';
 import '../../observability/operation_diagnostics.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -819,9 +820,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           'Reconecte a UFMG para importar este plano.',
         _ => 'Não foi possível importar este plano de ensino.',
       };
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     } finally {
       _diarioProbesInFlight.remove(operationId);
       if (mounted) setState(() {});
@@ -877,9 +877,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   }
 
   String _excludedOccurrenceLabel(PythonTeachingPlanChange occurrence) {
-    final date = MaterialLocalizations.of(
-      context,
-    ).formatMediumDate(occurrence.date);
+    final date = MaterialLocalizations.of(context)
+        .formatMediumDate(occurrence.date);
     final lessonCount = occurrence.lessonCount == null
         ? ''
         : ' · ${occurrence.lessonCount} unidades';
@@ -973,9 +972,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         rethrow;
       }
       if (mounted && announce) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Download iniciado.')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Download iniciado.')));
       }
       unawaited(
         _clearPreparationFailure(_materialOperationId(course, candidate)),
@@ -998,9 +996,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       _clearPreparationFailure(_materialOperationId(course, candidate)),
     );
     if (mounted && announce) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Arquivo baixado.')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Arquivo baixado.')));
     }
   }
 
@@ -1617,8 +1614,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
         );
         if (mounted) {
           setState(
-            () => _sigaError =
-                'A sincronização terminou, mas não foi possível atualizar o resumo. Abra o resultado novamente.',
+            () => _sigaError = 'A sincronização terminou, mas não foi possível atualizar o resumo. Abra o resultado novamente.',
           );
         }
         return;
@@ -1706,8 +1702,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
       );
       if (mounted) {
         setState(
-          () => _sigaError =
-              'A sincronização terminou, mas não foi possível carregar a revisão. Tente abrir o resultado novamente.',
+          () => _sigaError = 'A sincronização terminou, mas não foi possível carregar a revisão. Tente abrir o resultado novamente.',
         );
       }
     } finally {
@@ -1716,9 +1711,9 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   }
 
   String _syncCourseLabel(AcademicSyncIssue issue) =>
-      CourseVisualHost.of(
-        context,
-      )?.course(id: issue.courseId, code: issue.courseCode)?.displayName ??
+      CourseVisualHost.of(context)
+          ?.course(id: issue.courseId, code: issue.courseCode)
+          ?.displayName ??
       (issue.courseCode.isEmpty ? 'Dados acadêmicos' : issue.courseCode);
   String _syncIssueMessage(AcademicSyncIssue issue) {
     if (issue.applyError != null) {
@@ -1726,8 +1721,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
     }
     return switch (issue.reason) {
       'ambiguous_teaching_plan' => 'Escolha o plano de ensino na disciplina.',
-      'teaching_plan_occurrences_not_representable' =>
-        'Algumas aulas do plano não puderam ser incluídas automaticamente. Confira os itens abaixo.',
+      'teaching_plan_occurrences_not_representable' => 'Algumas aulas do plano não puderam ser incluídas automaticamente. Confira os itens abaixo.',
       'schedule_review' => 'Confira os horários das disciplinas.',
       'unmatched_dates' =>
         'Algumas datas não têm uma disciplina correspondente.',
@@ -2174,9 +2168,8 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
               children: [
                 Text(
                   widget.materialCourseName ?? widget.materialCourseCode!,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: Theme.of(context).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 if (widget.materialCourseName != null)
                   Text(widget.materialCourseCode!),
@@ -2629,7 +2622,11 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
           CheckboxListTile(
             key: const Key('ufmg-force-refresh'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Consultar novamente todas as fontes'),
+            title: const Text('Atualizar também matrícula e planos'),
+            subtitle: const Text(
+              'Consulta SIGA e Diário agora. Sem isso, eles são atualizados '
+              'quando o semestre muda ou a cada 7 dias.',
+            ),
             value: _forceSync,
             onChanged: widget.academicSync!.isRunning
                 ? null
@@ -2927,8 +2924,7 @@ class _UFMGConnectionPageState extends State<UFMGConnectionPage> {
   static String _syncMessageFor(Object error) {
     if (error is PythonBackendException) {
       return switch (error.code) {
-        PythonBackendError.jobUnobserved =>
-          'A sincronização continua processando no servidor. Consulte o resultado em instantes.',
+        PythonBackendError.jobUnobserved => 'A sincronização continua processando no servidor. Consulte o resultado em instantes.',
         PythonBackendError.ufmgUnavailable ||
         PythonBackendError.unavailable ||
         PythonBackendError.timeout =>
