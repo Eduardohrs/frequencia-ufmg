@@ -11,6 +11,7 @@ import '../../backend/python_backend_transport.dart';
 import '../../data/academic_records.dart';
 import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
+import '../../data/course_grade_snapshot.dart';
 import '../../data/ufmg_sync_schedule.dart';
 import '../../design/attendance_progress_bar.dart';
 import '../../design/app_theme.dart';
@@ -57,6 +58,7 @@ class CourseHubPage extends StatefulWidget {
     this.sessionWritesEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.materialsLoadTimeout = const Duration(seconds: 20),
+    this.gradeRepository,
     super.key,
   });
 
@@ -89,6 +91,9 @@ class CourseHubPage extends StatefulWidget {
   final bool androidOfflineQueueEnabled;
   final Duration materialsLoadTimeout;
 
+  /// Saved Moodle grades; `null` hides the grade card entirely.
+  final CourseGradeRepository? gradeRepository;
+
   @override
   State<CourseHubPage> createState() => _CourseHubPageState();
 }
@@ -97,6 +102,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
   static final _location = tz.getLocation('America/Sao_Paulo');
   List<SessionRecord> _sessions = const [];
   PythonMoodleCourseContent? _materials;
+  MoodleGradeSnapshot? _grades;
   bool _sessionsFailed = false;
   bool _courseFailed = false;
   bool _loading = true;
@@ -201,6 +207,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
     if (initial != null) _sessions = List.of(initial);
     // The catalog is independent: it must not block attendance and timetable.
     unawaited(_loadMaterials());
+    unawaited(_loadGrades());
     await Future.wait([
       if (refresh && widget.refreshOverview != null)
         _readSection(
@@ -254,6 +261,22 @@ class _CourseHubPageState extends State<CourseHubPage> {
       ),
     );
     setState(() => _loading = false);
+  }
+
+  int _gradeGeneration = 0;
+  Future<void> _loadGrades() async {
+    final repository = widget.gradeRepository;
+    if (repository == null) return;
+    final generation = ++_gradeGeneration;
+    try {
+      final grades = await repository.readMoodleGrades(_course.id);
+      if (!mounted || generation != _gradeGeneration) return;
+      // A snapshot from another semester never describes this course.
+      setState(() => _grades = grades?.term == _course.term ? grades : null);
+    } catch (_) {
+      // The repository already logged the failure and had no saved copy:
+      // grades stay hidden instead of showing an error.
+    }
   }
 
   int _catalogGeneration = 0;
@@ -534,6 +557,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
     BackendAcademicWorkspaceGateway gateway, {
     bool fromCalendar = false,
     String? focusDateId,
+    String? focusActivityId,
   }) async {
     _logNavigation('activities_and_plan');
     await Navigator.of(context).push<void>(
@@ -545,6 +569,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
           now: widget.now,
           userId: widget.userId,
           focusDateId: focusDateId,
+          focusActivityId: focusActivityId,
           datesCache: () async => _datesByCourse[_course.id],
           onOpenCalendar: fromCalendar
               ? () async => Navigator.of(context).pop()
@@ -822,7 +847,15 @@ class _CourseHubPageState extends State<CourseHubPage> {
         _agendaSection(),
       ],
     );
-    final side = Column(children: [_materialsSection()]);
+    final side = Column(
+      children: [
+        _materialsSection(),
+        if (_grades case final grades?) ...[
+          const SizedBox(height: 28),
+          _gradesSection(grades),
+        ],
+      ],
+    );
     return KeyedSubtree(
       key: const Key('course-hub-section-grid'),
       child: compact
@@ -996,6 +1029,71 @@ class _CourseHubPageState extends State<CourseHubPage> {
         ],
       ),
     );
+  }
+
+  Widget _gradesSection(MoodleGradeSnapshot grades) {
+    final gateway = _workspaceGateway;
+    final muted = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    final itemsAt = grades.itemsCapturedAt;
+    return _Panel(
+      key: const Key('course-hub-grades'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _SectionHeading(
+            eyebrow: 'Avaliação',
+            title: 'Notas no Moodle',
+            action: SizedBox.shrink(),
+          ),
+          const SizedBox(height: 16),
+          for (final total in grades.totals) ...[
+            Text(
+              '${_gradeLabel(total, grades.totals.length)}: '
+              '${total.grade ?? 'Sem nota publicada'}',
+              key: Key('course-hub-grade-total-${total.moodleCourseId}'),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            for (final item in grades.itemsFor(total.moodleCourseId))
+              _GradeItemRow(
+                item: item,
+                onOpen: item.activityId == null || gateway == null
+                    ? null
+                    : () => _openWorkspace(
+                        gateway,
+                        focusActivityId: item.activityId,
+                      ),
+              ),
+            const SizedBox(height: 12),
+          ],
+          Text(
+            'Moodle · atualizada em ${_stamp(grades.capturedAt)}',
+            key: const Key('course-hub-grades-captured'),
+            style: muted,
+          ),
+          if (itemsAt != null && _stamp(itemsAt) != _stamp(grades.capturedAt))
+            Text(
+              'Itens do Moodle · atualizados em ${_stamp(itemsAt)}',
+              key: const Key('course-hub-grade-items-captured'),
+              style: muted,
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _gradeLabel(MoodleGradeTotal total, int count) => count == 1
+      ? 'Nota no Moodle'
+      : total.isMetaturma
+      ? 'Nota no Moodle (metaturma)'
+      : 'Nota no Moodle (turma)';
+
+  String _stamp(DateTime value) {
+    final local = tz.TZDateTime.from(value, _location);
+    return '${_shortDate(value)} ${_clock(local.hour * 60 + local.minute)}';
   }
 
   String _shortDate(DateTime value) {
@@ -1313,6 +1411,75 @@ class _MaterialPreview extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _GradeItemRow extends StatelessWidget {
+  const _GradeItemRow({required this.item, this.onOpen});
+  final MoodleGradeItem item;
+  final VoidCallback? onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    final details = [
+      if (item.range case final range?) 'Intervalo $range',
+      ?item.percentage,
+    ].join(' · ');
+    return InkWell(
+      key: Key('course-hub-grade-item-${item.id}'),
+      onTap: onOpen,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name ?? 'Item de nota',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  if (details.isNotEmpty) Text(details, style: muted),
+                  if (item.feedback case final feedback?)
+                    Text(
+                      'Comentário: $feedback',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: muted,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Flexible(
+              flex: 2,
+              child: Text(
+                item.grade ?? 'Sem nota publicada',
+                textAlign: TextAlign.end,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: item.grade == null
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : null,
+                ),
+              ),
+            ),
+            if (onOpen != null) ...[
+              const SizedBox(width: 4),
+              const Icon(Icons.chevron_right, size: 18),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 String _clock(int minutes) =>

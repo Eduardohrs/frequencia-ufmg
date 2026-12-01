@@ -19,6 +19,7 @@ import 'backend/cached_schedule_gateway.dart';
 import 'backend/python_backend_transport.dart';
 import 'data/academic_repositories.dart';
 import 'data/academic_agenda.dart';
+import 'data/course_grade_snapshot.dart';
 import 'data/document_store.dart';
 import 'data/firebase_document_store.dart';
 import 'data/identity_verification_cache.dart';
@@ -165,6 +166,10 @@ Future<void> main() async {
           ? UFMGSyncSchedule.academic()
           : null,
       overviewRepository: overviewRepository,
+      // coverage:ignore-start
+      gradeRepositoryFactory: (userId) =>
+          createFirebaseCourseGradeRepository(userId, logger),
+      // coverage:ignore-end
       scheduleReadsEnabled: false,
       scheduleWritesEnabled: pythonScheduleWritesEnabled,
       sessionWritesEnabled: pythonSessionWritesEnabled,
@@ -196,6 +201,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.overviewRepository,
+    this.gradeRepositoryFactory,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -220,6 +226,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final AcademicOverviewRepository? overviewRepository;
+  final CourseGradeRepository Function(String userId)? gradeRepositoryFactory;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -264,6 +271,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           ufmgSyncSchedule: ufmgSyncSchedule,
           academicSyncSchedule: academicSyncSchedule,
           overviewRepository: overviewRepository,
+          gradeRepositoryFactory: gradeRepositoryFactory,
           scheduleReadsEnabled: scheduleReadsEnabled,
           scheduleWritesEnabled: scheduleWritesEnabled,
           sessionWritesEnabled: sessionWritesEnabled,

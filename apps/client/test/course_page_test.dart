@@ -28,6 +28,8 @@ import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/backend/academic_sync_progress.dart';
 import 'fixtures/academic_sync_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/course_grade_snapshot.dart';
+import 'package:frequencia_ufmg/features/activities/course_workspace_page.dart';
 import 'package:frequencia_ufmg/data/attendance_permissions.dart';
 import 'fixtures/attendance_permission_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_repositories.dart';
@@ -4993,6 +4995,157 @@ void main() {
     },
   );
 
+  group('Moodle grades in the course hub', () {
+    Future<void> pumpHub(
+      WidgetTester tester,
+      CourseGradeRepository? grades, {
+      BackendUFMGSessionGateway? gateway,
+    }) async {
+      await tester.pumpWidget(
+        _NavigationApp(
+          builder: (context, child) => AcademicSyncHost(child: child!),
+          home: _hubPage(
+            _hubCourse(now),
+            now,
+            grades: grades,
+            gateway: gateway,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('shows the Moodle total with source and capture time', (
+      tester,
+    ) async {
+      final grades = _Grades(_gradeSnapshot());
+      await pumpHub(tester, grades);
+      expect(grades.requested, ['course-1']);
+      expect(find.text('Notas no Moodle'), findsOneWidget);
+      expect(find.text('Nota no Moodle: 8,50'), findsOneWidget);
+      expect(find.text('Moodle · atualizada em 21/09 11:13'), findsOneWidget);
+      expect(
+        find.byKey(const Key('course-hub-grade-items-captured')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('an unpublished total is never shown as zero', (tester) async {
+      await pumpHub(
+        tester,
+        _Grades(
+          _gradeSnapshot(
+            totals: const [
+              MoodleGradeTotal(
+                moodleCourseId: 101,
+                origin: 'canonical',
+                grade: null,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('Nota no Moodle: Sem nota publicada'), findsOneWidget);
+      expect(find.textContaining('0,0'), findsNothing);
+    });
+
+    testWidgets(
+      'metaturmas keep one labeled line each and items open by Moodle id',
+      (tester) async {
+        final gateway = _WorkspaceGateway();
+        await pumpHub(
+          tester,
+          _Grades(
+            _gradeSnapshot(
+              totals: const [
+                MoodleGradeTotal(
+                  moodleCourseId: 101,
+                  origin: 'canonical',
+                  grade: '8,50',
+                ),
+                MoodleGradeTotal(
+                  moodleCourseId: 301,
+                  origin: 'metaturma',
+                  grade: null,
+                ),
+              ],
+              itemsCapturedAt: DateTime.utc(2026, 9, 20, 10),
+              courses: [
+                MoodleCourseGradeItems(
+                  moodleCourseId: 101,
+                  origin: 'canonical',
+                  items: [
+                    const MoodleGradeItem(id: 1, type: 'course', grade: '8,50'),
+                    MoodleGradeItem(
+                      id: 7,
+                      type: 'mod',
+                      module: 'assign',
+                      cmid: 900,
+                      name: 'Lista 1',
+                      grade: '8,00',
+                      range: '0,00–10,00',
+                      percentage: '80,00 %',
+                      feedback: 'Bom trabalho',
+                      gradedAt: DateTime.utc(2026, 9, 10),
+                    ),
+                    const MoodleGradeItem(
+                      id: 8,
+                      type: 'mod',
+                      module: 'forum',
+                      cmid: 901,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          gateway: gateway,
+        );
+        expect(find.text('Nota no Moodle (turma): 8,50'), findsOneWidget);
+        expect(
+          find.text('Nota no Moodle (metaturma): Sem nota publicada'),
+          findsOneWidget,
+        );
+        expect(find.text('Lista 1'), findsOneWidget);
+        expect(find.text('Intervalo 0,00–10,00 · 80,00 %'), findsOneWidget);
+        expect(find.text('Comentário: Bom trabalho'), findsOneWidget);
+        expect(find.text('Item de nota'), findsOneWidget);
+        expect(
+          find.text('Itens do Moodle · atualizados em 20/09 07:00'),
+          findsOneWidget,
+        );
+        // The forum item is not a workspace activity: it does not navigate.
+        await tester.tap(find.byKey(const Key('course-hub-grade-item-8')));
+        await tester.pumpAndSettle();
+        expect(find.byType(CourseWorkspacePage), findsNothing);
+        await tester.ensureVisible(
+          find.byKey(const Key('course-hub-grade-item-7')),
+        );
+        await tester.tap(find.byKey(const Key('course-hub-grade-item-7')));
+        await tester.pumpAndSettle();
+        final page = tester.widget<CourseWorkspacePage>(
+          find.byType(CourseWorkspacePage),
+        );
+        expect(page.focusActivityId, '900');
+      },
+    );
+
+    testWidgets('no snapshot, a failed read or another term show nothing', (
+      tester,
+    ) async {
+      for (final grades in <CourseGradeRepository?>[
+        null,
+        _Grades(null),
+        _Grades(Exception('offline')),
+        _Grades(_gradeSnapshot(term: '2026-1')),
+      ]) {
+        await pumpHub(tester, grades);
+        expect(find.byKey(const Key('course-hub-grades')), findsNothing);
+        expect(find.textContaining('Nota no Moodle'), findsNothing);
+      }
+    });
+  });
+
   testWidgets('hub renders a single back button', (tester) async {
     await tester.pumpWidget(
       _NavigationApp(
@@ -5994,6 +6147,7 @@ Widget _hubPage(
   DateTime now, {
   BackendUFMGSessionGateway? gateway,
   Duration materialsLoadTimeout = const Duration(seconds: 20),
+  CourseGradeRepository? grades,
 }) => CourseHubPage(
   course: course,
   allCourses: [course],
@@ -6004,6 +6158,40 @@ Widget _hubPage(
   logger: _RecordingAppLogger(),
   now: () => now,
   materialsLoadTimeout: materialsLoadTimeout,
+  gradeRepository: grades,
+);
+
+final class _Grades implements CourseGradeRepository {
+  _Grades(this.result);
+  final Object? result;
+  final requested = <String>[];
+  @override
+  Future<MoodleGradeSnapshot?> readMoodleGrades(String courseId) async {
+    requested.add(courseId);
+    if (result case final Exception error) throw error;
+    return result as MoodleGradeSnapshot?;
+  }
+}
+
+MoodleGradeSnapshot _gradeSnapshot({
+  List<MoodleGradeTotal>? totals,
+  List<MoodleCourseGradeItems> courses = const [],
+  DateTime? itemsCapturedAt,
+  String term = '2026-2',
+}) => MoodleGradeSnapshot(
+  term: term,
+  capturedAt: DateTime.utc(2026, 9, 21, 14, 13),
+  itemsCapturedAt: itemsCapturedAt,
+  totals:
+      totals ??
+      const [
+        MoodleGradeTotal(
+          moodleCourseId: 101,
+          origin: 'canonical',
+          grade: '8,50',
+        ),
+      ],
+  courses: courses,
 );
 
 final class _FakeCourseRepository implements CourseRepository {

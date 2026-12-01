@@ -962,6 +962,37 @@ void main() {
     },
   );
 
+  testWidgets('focusActivityId opens that activity by Moodle id (grades)', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app(_Gateway(), _Logs(), focusActivity: '20'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('Enunciado completo'), findsOneWidget);
+  });
+
+  testWidgets('focusActivityId of a missing activity explains it', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app(_Gateway(), _Logs(), focusActivity: '404'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(
+      find.text('Esta atividade não está mais disponível.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('focusActivityId waits for activities that failed to load', (
+    tester,
+  ) async {
+    final gateway = _Gateway()..readError = StateError('offline');
+    await tester.pumpWidget(_app(gateway, _Logs(), focusActivity: '20'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Esta atividade não está mais disponível.'), findsNothing);
+  });
+
   testWidgets('focusDateId of a removed deadline explains it (CW03)', (
     tester,
   ) async {
@@ -1089,6 +1120,7 @@ Widget _app(
   String? userId,
   CourseActivitySnapshotCache? cache,
   String? focus,
+  String? focusActivity,
   Future<List<PythonMoodleDate>?> Function()? datesCache,
   Future<void> Function()? onConnect,
 }) => MaterialApp(
@@ -1104,6 +1136,7 @@ Widget _app(
     materialFileCache: files,
     userId: userId,
     focusDateId: focus,
+    focusActivityId: focusActivity,
     snapshotCache: cache,
     openExternalUri: open,
     datesCache: datesCache,

@@ -32,6 +32,15 @@ class _SnapshotSync(Protocol):
     ) -> dict[str, object]: ...
 
 
+class _GradeSync(Protocol):
+    def __call__(
+        self,
+        user_id: str,
+        now: int,
+        content: dict[str, object] | None = None,
+    ) -> dict[str, int]: ...
+
+
 class MoodleSyncService:
     """Run Moodle stages together so their client can reuse the SAML session."""
 
@@ -43,11 +52,13 @@ class MoodleSyncService:
         *,
         connection_count: Callable[[], int] = lambda: 0,
         snapshot_sync: _SnapshotSync | None = None,
+        grade_sync: _GradeSync | None = None,
         telemetry: Telemetry | None = None,
         monotonic: Callable[[], float] | None = None,
         parallel_stages: bool = False,
     ) -> None:
         self._snapshot_sync = snapshot_sync
+        self._grade_sync = grade_sync
         self._dates = dates
         self._content = content
         self._capabilities = capabilities
@@ -93,7 +104,11 @@ class MoodleSyncService:
                         "moodle_activity_snapshots",
                         lambda: snapshot_sync(user_id, now, content),
                     )
+                # One grade-report read per sync, beside the snapshots.  It is
+                # best effort: a failure keeps the previous grade snapshot.
+                grade_future = pool.submit(self._sync_grades, user_id, now, content)
                 snapshots = self._snapshot_result(snapshot_future)
+                grade_future.result()
         else:
             dates = self._timed(
                 "moodle_date_import", lambda: self._dates.import_dates(user_id, now=now)
@@ -105,6 +120,7 @@ class MoodleSyncService:
                 on_content_discovered(content)
             capabilities = self._probe_capabilities(user_id, now)
             snapshots = self._snapshot_result(None, user_id=user_id, now=now, content=content)
+            self._sync_grades(user_id, now, content)
         _emit(
             self._telemetry,
             "academic_sync_lineage",
@@ -169,6 +185,17 @@ class MoodleSyncService:
                             "depends_on": ["moodle_content_discovery"],
                             "parallel_group": "after_content_discovery",
                         },
+                        *(
+                            [
+                                {
+                                    "name": "moodle_grade_snapshot",
+                                    "depends_on": ["moodle_content_discovery"],
+                                    "parallel_group": "after_content_discovery",
+                                }
+                            ]
+                            if self._grade_sync is not None
+                            else []
+                        ),
                     ],
                     "join": "moodle_sync_result",
                 },
@@ -196,6 +223,17 @@ class MoodleSyncService:
             ValueError,
         ):
             return None
+
+    def _sync_grades(self, user_id: str, now: int, content: dict[str, object]) -> None:
+        grade_sync = self._grade_sync
+        if grade_sync is None:
+            return
+        try:
+            self._timed("moodle_grade_snapshot", lambda: grade_sync(user_id, now, content))
+        except Exception:
+            # The stage failure is already reported with its reason; grades
+            # never fail the sync and the previous snapshot stays in place.
+            return
 
     def _snapshot_result(
         self,

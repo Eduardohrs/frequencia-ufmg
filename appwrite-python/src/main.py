@@ -85,6 +85,10 @@ from moodle_calendar_state import MoodleCalendarState  # noqa: E402
 from moodle_content_discovery import MoodleContentDiscoveryService  # noqa: E402
 from moodle_date_import import MoodleDateImportService  # noqa: E402
 from moodle_diario_plan import MoodleDiarioPlanService  # noqa: E402
+from moodle_grade_snapshot import (  # noqa: E402
+    MoodleGradeSnapshotRepository,
+    MoodleGradeSnapshotService,
+)
 from moodle_material import MoodleMaterialService  # noqa: E402
 from moodle_material_catalog import MoodleMaterialCatalogService  # noqa: E402
 from moodle_material_catalog_repository import (  # noqa: E402
@@ -2709,6 +2713,14 @@ def _discovered_courses(content: Any) -> list[dict[str, object]] | None:
     return courses
 
 
+def _moodle_grade_sync(firestore: Any, client: Any, tokens: Any, telemetry: Any = None) -> Any:
+    """Build the best-effort Moodle grade-total snapshot stage for one sync."""
+    service = MoodleGradeSnapshotService(
+        client, tokens, MoodleGradeSnapshotRepository(firestore), telemetry=telemetry
+    )
+    return lambda uid, now, content=None: service.sync(uid, now=now, content=content)
+
+
 def _moodle_sync_service(
     headers: dict[str, str], user_id: str, telemetry: Any = None, *, force: bool = False
 ) -> MoodleSyncService:
@@ -2771,6 +2783,7 @@ def _moodle_sync_service(
             snapshots=activity_snapshots,
             discovered=_discovered_courses(content),
         ),
+        grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,
@@ -2871,6 +2884,7 @@ def _unified_academic_sync_service(
             snapshots=activity_snapshots,
             discovered=_discovered_courses(content),
         ),
+        grade_sync=_moodle_grade_sync(firestore, client, moodle_tokens, telemetry),
         connection_count=lambda: raw_client.connection_count,
         telemetry=telemetry,
         parallel_stages=True,

@@ -840,3 +840,95 @@ describe("SIGA refresh state", () => {
     }
   });
 });
+
+describe("Moodle grade snapshots", () => {
+  const gradePath = (userId, sourceId = "moodle") =>
+    `${coursePath(userId)}/gradeSnapshots/${sourceId}`;
+  const capturedAt = Timestamp.fromDate(new Date("2026-09-21T14:13:20Z"));
+  const later = Timestamp.fromDate(new Date("2026-09-22T14:13:20Z"));
+  const total = (overrides = {}) => ({
+    moodleCourseId: 101,
+    origin: "canonical",
+    grade: "8,50",
+    ...overrides,
+  });
+  const snapshot = (overrides = {}) => ({
+    schemaVersion: 1,
+    term: "2026-2",
+    totals: [total(), total({ moodleCourseId: 301, origin: "metaturma", grade: null })],
+    capturedAt,
+    ...overrides,
+  });
+  const items = {
+    itemsJson: '{"courses":[]}',
+    itemsHash: "a".repeat(64),
+    itemsCapturedAt: capturedAt,
+  };
+
+  test("are owner-only, source-scoped and require the course", async () => {
+    await assertFails(setDoc(doc(dbFor("alice"), gradePath("alice")), snapshot()));
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), gradePath("alice"));
+    await assertSucceeds(setDoc(own, snapshot()));
+    await assertSucceeds(getDoc(own));
+    await assertFails(getDoc(doc(dbFor("bob"), gradePath("alice"))));
+    await assertFails(getDoc(doc(anonymousDb(), gradePath("alice"))));
+    await assertFails(setDoc(doc(dbFor("bob"), gradePath("alice")), snapshot()));
+    await assertFails(setDoc(doc(dbFor("alice"), gradePath("alice", "diario")), snapshot()));
+    await assertSucceeds(getDocs(collection(dbFor("alice"), `${coursePath("alice")}/gradeSnapshots`)));
+    await assertSucceeds(deleteDoc(own));
+  });
+
+  test("accept totals alone or with the complete item fields", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), gradePath("alice"));
+    await assertSucceeds(setDoc(own, snapshot({ ...items })));
+    await assertSucceeds(
+      setDoc(own, snapshot({ ...items, capturedAt: later, itemsCapturedAt: later,
+        totals: [1, 2, 3, 4, 5, 6].map((id) => total({ moodleCourseId: id })) })),
+    );
+  });
+
+  test("reject fields, values and sizes outside the contract", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), gradePath("alice"));
+    const invalid = [
+      snapshot({ schemaVersion: 2 }),
+      snapshot({ term: "2026-3" }),
+      snapshot({ totals: [] }),
+      snapshot({ totals: [1, 2, 3, 4, 5, 6, 7].map((id) => total({ moodleCourseId: id })) }),
+      snapshot({ totals: "8,5" }),
+      snapshot({ totals: [total({ grade: 0 })] }),
+      snapshot({ totals: [total({ grade: "" })] }),
+      snapshot({ totals: [total({ grade: "9".repeat(65) })] }),
+      snapshot({ totals: [total({ origin: "diario" })] }),
+      snapshot({ totals: [total({ moodleCourseId: 0 })] }),
+      snapshot({ totals: [total({ moodleCourseId: "101" })] }),
+      snapshot({ totals: [total({ average: "8" })] }),
+      snapshot({ totals: [total(), total({ grade: 7 })] }),
+      snapshot({ totals: [total(), total(), total(), total(), total(), total({ origin: "x" })] }),
+      snapshot({ capturedAt: "2026-09-21" }),
+      snapshot({ average: "8" }),
+      snapshot({ itemsJson: "{}" }),
+      snapshot({ ...items, itemsJson: "x".repeat(300001) }),
+      snapshot({ ...items, itemsHash: "nope" }),
+      snapshot({ ...items, itemsCapturedAt: 1 }),
+      { term: "2026-2", totals: [total()], capturedAt },
+    ];
+    for (const data of invalid) {
+      await assertFails(setDoc(own, data));
+    }
+  });
+
+  test("never let an older capture overwrite a newer one", async () => {
+    await seed(coursePath("alice"), course());
+    const own = doc(dbFor("alice"), gradePath("alice"));
+    await assertSucceeds(setDoc(own, snapshot({ ...items, capturedAt: later, itemsCapturedAt: later })));
+    await assertFails(setDoc(own, snapshot({ ...items, capturedAt: later, itemsCapturedAt: capturedAt })));
+    await assertFails(updateDoc(own, { capturedAt }));
+    // A sync without fresh items refreshes only the totals and keeps the items.
+    await assertSucceeds(updateDoc(own, { totals: [total({ grade: null })], capturedAt: later }));
+    const saved = await getDoc(own);
+    if (saved.data().itemsJson !== items.itemsJson) throw new Error("items were not kept");
+  });
+});
