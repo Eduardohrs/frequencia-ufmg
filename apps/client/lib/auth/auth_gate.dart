@@ -231,11 +231,13 @@ class _AuthGateState extends State<AuthGate> {
         return Scaffold(
           appBar: AppBar(title: const Text('Frequência UFMG')),
           body: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: _signedOut(context),
+            child: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: _signedOut(context),
+                ),
               ),
             ),
           ),
@@ -267,7 +269,8 @@ class _AuthGateState extends State<AuthGate> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Entre para manter seus dados sincronizados no Android e na web.',
+          'Acompanhe faltas, aulas e prazos das suas disciplinas da UFMG. '
+          'Entre com sua conta Google para sincronizar Android e web.',
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 24),
