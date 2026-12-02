@@ -28,6 +28,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/auth/auth_user.dart';
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
+import 'package:frequencia_ufmg/data/ufmg_credential_vault.dart';
 import 'package:frequencia_ufmg/backend/academic_sync_progress.dart';
 import 'fixtures/academic_sync_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
@@ -4839,6 +4840,77 @@ void main() {
     expect(find.byKey(const Key('ufmg-sync-notice')), findsNothing);
   });
 
+  testWidgets('renews an expired UFMG session with the saved password', (
+    tester,
+  ) async {
+    final previous = ufmgCredentialVault;
+    addTearDown(() => ufmgCredentialVault = previous);
+    ufmgCredentialVault = _SavedVault();
+    final gateway = _UFMGGateway(
+      status: const PythonUFMGSessionStatus(
+        connected: false,
+        reauthenticationRequired: true,
+      ),
+    );
+    final logger = _RecordingAppLogger();
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: logger,
+          onSignOut: () async {},
+          ufmgSessionGateway: gateway,
+          ufmgSyncSchedule: _FakeUFMGSyncSchedule(due: true),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(gateway.syncCalls, 1);
+    expect(logger.events, contains('ufmg_silent_reconnect_finished'));
+    expect(find.byKey(const Key('ufmg-sync-notice')), findsNothing);
+  });
+
+  testWidgets('renews an expired session before automatic academic sync', (
+    tester,
+  ) async {
+    final previous = ufmgCredentialVault;
+    addTearDown(() => ufmgCredentialVault = previous);
+    ufmgCredentialVault = _SavedVault();
+    final gateway = _ProgressUFMGGateway(
+      connected: false,
+      reauthenticationRequired: true,
+    );
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: gateway,
+          academicSyncSchedule: _FakeUFMGSyncSchedule(due: true),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(gateway.progress.calls, 1);
+    gateway.progress.response.complete(syncResult(partial: false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Reconecte à UFMG'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await gateway.progress.updates.close();
+  });
+
   testWidgets('keeps local data available when automatic sync fails', (
     tester,
   ) async {
@@ -7715,4 +7787,22 @@ final class _EmptyStudyPlanReader implements StudyPlanDocumentReader {
 
   @override
   Future<StudyPlanDocument?> read({required bool cacheOnly}) async => null;
+}
+
+final class _SavedVault implements UfmgCredentialVault {
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<UfmgSavedCredential?> read() async =>
+      const UfmgSavedCredential(username: 'student', password: 'test-password');
+
+  @override
+  Future<void> save({
+    required String username,
+    required String password,
+  }) async {}
+
+  @override
+  Future<void> forget() async {}
 }
