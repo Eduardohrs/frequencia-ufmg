@@ -16,14 +16,16 @@ CourseRecord _course(
   String id, {
   String name = 'Algoritmos I',
   CourseModality modality = CourseModality.inPerson,
+  String? code,
+  String term = '2026-2',
 }) => CourseRecord(
   id: id,
   modality: modality,
-  code: 'DCC${id.hashCode.abs() % 900 + 100}',
+  code: code ?? 'DCC${id.hashCode.abs() % 900 + 100}',
   name: name,
   nickname: id == 'b' ? 'ALG' : null,
   workload: 60,
-  term: '2026-2',
+  term: term,
   startsOn: id == 'a' ? DateTime.utc(2026, 8, 3) : null,
   endsOn: id == 'a' ? DateTime.utc(2026, 12, 5) : null,
   createdAt: _created,
@@ -479,6 +481,50 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('refuses a course code another discipline already uses', () async {
+    final backup = await _portability(_seeded()).export();
+    final target = _Store();
+    final code = backup.courses.first.course.code;
+    target.courses['recreated'] = _course('recreated', code: code);
+    final portability = _portability(target);
+
+    expect((await portability.preview(backup)).duplicateCodes, [code]);
+    expect((await portability.preview(backup)).blocked, isTrue);
+    await expectLater(
+      portability.restore(backup),
+      throwsA(
+        isA<RestoreConflictException>().having(
+          (e) => e.duplicateCodes,
+          'codes',
+          [code],
+        ),
+      ),
+    );
+    expect(target.writes, 0);
+
+    // Restoring over the same id is an update, not a collision.
+    target.courses.remove('recreated');
+    target.courses['a'] = backup.courses.first.course;
+    expect((await portability.preview(backup)).duplicateCodes, isEmpty);
+  });
+
+  test('leaves courses of expired terms in the file', () async {
+    final source = _seeded();
+    source.courses['old'] = _course('old', term: '2025-2');
+    source.sessions['old'] = {'past': _session('past', day: 24)};
+    final backup = await _portability(source).export();
+    final target = _Store();
+    final portability = _portability(target);
+
+    final preview = await portability.preview(backup);
+    expect(preview.expiredCourses, 1);
+    expect(preview.newCourses, 2);
+    expect(preview.sessions, 2);
+    await portability.restore(backup);
+    expect(target.courses.keys, isNot(contains('old')));
+    expect(target.sessions.keys, isNot(contains('old')));
   });
 }
 
