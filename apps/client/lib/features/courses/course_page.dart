@@ -1,3 +1,4 @@
+import '../../data/app_update.dart';
 import '../navigation/product_navigation.dart';
 import '../settings/settings_page.dart';
 import '../settings/automatic_attendance_controller.dart';
@@ -88,6 +89,7 @@ class CoursePage extends StatefulWidget {
     this.gradeRepository,
     this.noticeRepository,
     this.moodleInboxRepository,
+    this.appUpdateChecker,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -124,6 +126,7 @@ class CoursePage extends StatefulWidget {
   final CourseGradeRepository? gradeRepository;
   final CourseNoticeRepository? noticeRepository;
   final MoodleInboxRepository? moodleInboxRepository;
+  final AppUpdateChecker? appUpdateChecker;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -1464,6 +1467,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             ),
             null => null,
           },
+          appUpdateChecker: widget.appUpdateChecker,
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
             await _signOut();
