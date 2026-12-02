@@ -2544,6 +2544,13 @@ class _CourseTile extends StatelessWidget {
         ),
       if (course.tracksAttendance && summary.eligibleLessons > 0)
         Tooltip(
+          // The whole tile is one button; a verbose tooltip message would be
+          // merged ahead of the course name in the accessible label (a screen
+          // reader would read the 25% rule before knowing which course). Keep
+          // the hover tooltip for pointer users, but leave it out of semantics
+          // so the tile announces its identity first; the full breakdown lives
+          // one level down on the course hub.
+          excludeFromSemantics: true,
           message:
               'Faltas que ainda podem ser usadas antes de atingir o limite de '
               '25% das aulas (${summary.absenceLimit} de ${summary.eligibleLessons} '
@@ -2616,6 +2623,10 @@ class _CourseTile extends StatelessWidget {
               if (sessions != null) ..._contextLabels(),
               if (!course.tracksAttendance)
                 Tooltip(
+                  // Visible policyLabel ("Online"/"Sem chamada") already states
+                  // this in the tile; keep the explanation as a pointer tooltip
+                  // only, so it does not lead the tile's accessible label.
+                  excludeFromSemantics: true,
                   message: course.modality == CourseModality.online
                       ? 'Disciplina online: não há controle de frequência presencial.'
                       : 'Sem chamada: esta disciplina não registra faltas.',
