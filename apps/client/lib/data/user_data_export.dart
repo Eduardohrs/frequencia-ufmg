@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import 'academic_records.dart';
 import 'academic_repositories.dart';
+import 'calendar_status.dart';
 
 /// Portable, versioned copy of the data a student typed into the app:
 /// courses, weekly meetings and per-class attendance. Data that the app
@@ -16,6 +17,10 @@ const _maxCourses = 60;
 const _maxMeetingsPerCourse = 100;
 const _maxSessionsPerCourse = 1000;
 const _timestampKey = r'$timestamp';
+
+/// Largest backup file the app reads. Decoding enforces the same bound, so a
+/// file that export verified is always small enough to be read back.
+const maxBackupBytes = 32 * 1024 * 1024;
 
 final class ExportedCourse {
   const ExportedCourse({
@@ -70,7 +75,10 @@ final class UserDataExport {
 
   /// Strictly parses an exported file. Throws [FormatException] for anything
   /// truncated, tampered, from another format/version, or outside the schema.
-  static UserDataExport decode(String text) {
+  static UserDataExport decode(String text, {int maxBytes = maxBackupBytes}) {
+    if (utf8.encode(text).length > maxBytes) {
+      throw const FormatException('O arquivo é grande demais para um backup.');
+    }
     try {
       return _decode(text);
     } on FormatException {
@@ -183,18 +191,23 @@ final class RestorePreview {
   final List<RestoreConflict> conflicts;
 }
 
+/// Two classes that would happen at the same time after the restore.
+/// [other] is either a class that stays in the account or, when
+/// [otherFromBackup] is true, another class of the same backup.
 final class RestoreConflict {
   const RestoreConflict({
-    required this.keptCourseId,
-    required this.kept,
     required this.restoredCourseId,
     required this.restored,
+    required this.otherCourseId,
+    required this.other,
+    required this.otherFromBackup,
   });
 
-  final String keptCourseId;
-  final SessionRecord kept;
   final String restoredCourseId;
   final SessionRecord restored;
+  final String otherCourseId;
+  final SessionRecord other;
+  final bool otherFromBackup;
 }
 
 final class RestoreConflictException implements Exception {
@@ -262,40 +275,72 @@ final class UserDataPortability {
       unchangedCourses: unchanged,
       meetings: backup.meetingCount,
       sessions: backup.sessionCount,
-      conflicts: await _conflicts(backup, existing.keys),
+      conflicts: await _conflicts(backup, existing),
     );
   }
 
-  /// Sessions that stay in the account (not overwritten by the backup) must
-  /// not overlap any restored session, in the same or another course.
+  /// The schedule after the restore (restored classes plus the account's
+  /// classes the backup does not overwrite) must have no overlapping classes,
+  /// within or across disciplines. Cancelled and holiday classes free their
+  /// slot, and online disciplines don't clash with other disciplines, as in
+  /// the calendar editor.
   Future<List<RestoreConflict>> _conflicts(
     UserDataExport backup,
-    Iterable<String> existingCourseIds,
+    Map<String, CourseRecord> existing,
   ) async {
-    final restored = {
-      for (final item in backup.courses)
-        item.course.id: {for (final session in item.sessions) session.id},
+    final online = <String>{
+      for (final course in existing.values)
+        if (course.modality == CourseModality.online) course.id,
     };
-    final kept = <(String, SessionRecord)>[
-      for (final courseId in existingCourseIds)
-        for (final session in await sessions.listSessions(courseId))
-          if (!(restored[courseId]?.contains(session.id) ?? false))
-            (courseId, session),
-    ];
-    return [
-      for (final (keptCourseId, keptSession) in kept)
-        for (final item in backup.courses)
-          for (final session in item.sessions)
-            if (session.startsAt.isBefore(keptSession.endsAt) &&
-                keptSession.startsAt.isBefore(session.endsAt))
-              RestoreConflict(
-                keptCourseId: keptCourseId,
-                kept: keptSession,
-                restoredCourseId: item.course.id,
-                restored: session,
-              ),
-    ];
+    final slots = <_Slot>[];
+    final restored = <String, Set<String>>{};
+    for (final item in backup.courses) {
+      final id = item.course.id;
+      online.remove(id);
+      if (item.course.modality == CourseModality.online) online.add(id);
+      restored[id] = {for (final session in item.sessions) session.id};
+      for (final session in item.sessions) {
+        if (_occupies(session)) slots.add(_Slot(id, session, fromBackup: true));
+      }
+    }
+    for (final courseId in existing.keys) {
+      for (final session in await sessions.listSessions(courseId)) {
+        if (!(restored[courseId]?.contains(session.id) ?? false) &&
+            _occupies(session)) {
+          slots.add(_Slot(courseId, session, fromBackup: false));
+        }
+      }
+    }
+    slots.sort((a, b) => a.session.startsAt.compareTo(b.session.startsAt));
+    final conflicts = <RestoreConflict>[];
+    for (var i = 0; i < slots.length; i++) {
+      final a = slots[i];
+      for (var j = i + 1; j < slots.length; j++) {
+        final b = slots[j];
+        if (!b.session.startsAt.isBefore(a.session.endsAt)) break;
+        if (!a.fromBackup && !b.fromBackup) continue;
+        if (a.courseId != b.courseId &&
+            (online.contains(a.courseId) || online.contains(b.courseId))) {
+          continue;
+        }
+        final (restoredSlot, other) = a.fromBackup ? (a, b) : (b, a);
+        conflicts.add(
+          RestoreConflict(
+            restoredCourseId: restoredSlot.courseId,
+            restored: restoredSlot.session,
+            otherCourseId: other.courseId,
+            other: other.session,
+            otherFromBackup: other.fromBackup,
+          ),
+        );
+      }
+    }
+    return conflicts;
   }
+
+  static bool _occupies(SessionRecord session) =>
+      session.calendarStatus != SessionCalendarStatus.cancelled &&
+      session.calendarStatus != SessionCalendarStatus.holiday;
 
   /// Writes every record by its original id. Records whose content already
   /// matches are skipped and existing ones keep their creation time, so
@@ -305,7 +350,7 @@ final class UserDataPortability {
     final existingCourses = {
       for (final course in await courses.listCourses()) course.id: course,
     };
-    final conflicts = await _conflicts(backup, existingCourses.keys);
+    final conflicts = await _conflicts(backup, existingCourses);
     if (conflicts.isNotEmpty) throw RestoreConflictException(conflicts);
     final writeTime = now().toUtc();
     for (final item in backup.courses) {
@@ -457,4 +502,12 @@ String _id(Object? value) {
     throw const FormatException('Identificador inválido.');
   }
   return value;
+}
+
+final class _Slot {
+  const _Slot(this.courseId, this.session, {required this.fromBackup});
+
+  final String courseId;
+  final SessionRecord session;
+  final bool fromBackup;
 }

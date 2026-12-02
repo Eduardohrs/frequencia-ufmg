@@ -12,8 +12,13 @@ import 'package:frequencia_ufmg/domain/attendance.dart';
 final _created = DateTime.utc(2026, 7, 1);
 final _updated = DateTime.utc(2026, 7, 2);
 
-CourseRecord _course(String id, {String name = 'Algoritmos I'}) => CourseRecord(
+CourseRecord _course(
+  String id, {
+  String name = 'Algoritmos I',
+  CourseModality modality = CourseModality.inPerson,
+}) => CourseRecord(
   id: id,
+  modality: modality,
   code: 'DCC${id.hashCode.abs() % 900 + 100}',
   name: name,
   nickname: id == 'b' ? 'ALG' : null,
@@ -36,20 +41,24 @@ MeetingRecord _meeting(String id) => MeetingRecord(
   updatedAt: _updated,
 );
 
-SessionRecord _session(String id, {SituacaoFrequencia? status}) =>
-    SessionRecord(
-      id: id,
-      startsAt: DateTime.utc(2026, 8, 3, 11),
-      endsAt: DateTime.utc(2026, 8, 3, 13),
-      lessonCount: QuantidadeAulas.two,
-      callCount: NumeroChamadas.two,
-      attendanceStatus: status,
-      absences: status == null ? null : 0,
-      calendarStatus: SessionCalendarStatus.scheduled,
-      assessmentTitle: id == 's2' ? 'Prova 1' : null,
-      createdAt: _created,
-      updatedAt: _updated,
-    );
+SessionRecord _session(
+  String id, {
+  SituacaoFrequencia? status,
+  int day = 3,
+  SessionCalendarStatus calendar = SessionCalendarStatus.scheduled,
+}) => SessionRecord(
+  id: id,
+  startsAt: DateTime.utc(2026, 8, day, 11),
+  endsAt: DateTime.utc(2026, 8, day, 13),
+  lessonCount: QuantidadeAulas.two,
+  callCount: NumeroChamadas.two,
+  attendanceStatus: status,
+  absences: status == null ? null : 0,
+  calendarStatus: calendar,
+  assessmentTitle: id == 's2' ? 'Prova 1' : null,
+  createdAt: _created,
+  updatedAt: _updated,
+);
 
 final class _Store
     implements CourseRepository, MeetingRepository, SessionRepository {
@@ -122,7 +131,7 @@ _Store _seeded() {
   store.courses['a'] = _course('a', name: 'CÁLCULO III');
   store.meetings['a'] = {'m1': _meeting('m1')};
   store.sessions['a'] = {
-    's2': _session('s2', status: SituacaoFrequencia.present),
+    's2': _session('s2', status: SituacaoFrequencia.present, day: 10),
     's1': _session('s1'),
   };
   return store;
@@ -195,8 +204,8 @@ void main() {
       final later = DateTime.utc(2026, 12, 3);
       final edited = SessionRecord(
         id: 's2',
-        startsAt: DateTime.utc(2026, 8, 3, 11),
-        endsAt: DateTime.utc(2026, 8, 3, 13),
+        startsAt: DateTime.utc(2026, 8, 10, 11),
+        endsAt: DateTime.utc(2026, 8, 10, 13),
         lessonCount: QuantidadeAulas.two,
         callCount: NumeroChamadas.two,
         attendanceStatus: SituacaoFrequencia.absent,
@@ -240,18 +249,19 @@ void main() {
     final portability = _portability(target);
 
     final preview = await portability.preview(backup);
-    expect(preview.conflicts, hasLength(2));
-    expect(preview.conflicts.first.keptCourseId, 'other');
-    expect(preview.conflicts.first.kept.id, 'x');
-    expect(preview.conflicts.first.restoredCourseId, 'a');
-    expect(preview.conflicts.first.restored.id, 's1');
+    expect(preview.conflicts, hasLength(1));
+    expect(preview.conflicts.single.otherCourseId, 'other');
+    expect(preview.conflicts.single.other.id, 'x');
+    expect(preview.conflicts.single.otherFromBackup, isFalse);
+    expect(preview.conflicts.single.restoredCourseId, 'a');
+    expect(preview.conflicts.single.restored.id, 's1');
     await expectLater(
       portability.restore(backup),
       throwsA(
         isA<RestoreConflictException>().having(
           (e) => e.conflicts.length,
           'conflicts',
-          2,
+          1,
         ),
       ),
     );
@@ -391,6 +401,84 @@ void main() {
       store.courses['c$i'] = _course('c$i');
     }
     expect(() => _portability(store).export(), throwsA(isA<FormatException>()));
+  });
+
+  test('refuses a backup whose own classes overlap', () async {
+    final source = _seeded();
+    source.sessions['b'] = {'clash': _session('clash')};
+    final backup = await _portability(source).export();
+    final target = _Store();
+    final preview = await _portability(target).preview(backup);
+    expect(preview.conflicts, hasLength(1));
+    final conflict = preview.conflicts.single;
+    expect(conflict.otherFromBackup, isTrue);
+    expect({conflict.restoredCourseId, conflict.otherCourseId}, {'a', 'b'});
+    await expectLater(
+      _portability(target).restore(backup),
+      throwsA(isA<RestoreConflictException>()),
+    );
+    expect(target.writes, 0);
+  });
+
+  test('cancelled, holiday and online classes free their slot', () async {
+    final source = _seeded();
+    source.courses['b'] = _course('b', modality: CourseModality.online);
+    source.sessions['b'] = {'live': _session('live')};
+    source.sessions['a']!['off'] = _session(
+      'off',
+      day: 17,
+      calendar: SessionCalendarStatus.cancelled,
+    );
+    final backup = await _portability(source).export();
+    final target = _Store();
+    target.courses['x'] = _course('x');
+    target.sessions['x'] = {
+      'holiday': _session('holiday', calendar: SessionCalendarStatus.holiday),
+      'busy': _session('busy', day: 17),
+      'busy2': _session('busy2', day: 17),
+    };
+    target.courses['web'] = _course('web', modality: CourseModality.online);
+    target.sessions['web'] = {'stream': _session('stream')};
+
+    // `off` is cancelled, so the kept `busy` class may use its slot; the
+    // online disciplines don't clash with in-person ones; two kept classes
+    // that already overlap are not the restore's to judge.
+    final portability = _portability(target);
+    expect((await portability.preview(backup)).conflicts, isEmpty);
+    await portability.restore(backup);
+    expect(target.sessions['b']!.keys, ['live']);
+  });
+
+  test('a discipline the backup makes in-person clashes again', () async {
+    final source = _Store();
+    source.courses['b'] = _course('b');
+    source.sessions['b'] = {'live': _session('live')};
+    final backup = await _portability(source).export();
+    final target = _Store();
+    target.courses['b'] = _course('b', modality: CourseModality.online);
+    target.courses['a'] = _course('a');
+    target.sessions['a'] = {'s1': _session('s1')};
+    final conflicts = (await _portability(target).preview(backup)).conflicts;
+    expect(conflicts.single.other.id, 's1');
+    expect(conflicts.single.restored.id, 'live');
+  });
+
+  test('refuses files larger than a backup can be', () {
+    final text = UserDataExport(
+      exportedAt: DateTime.utc(2026, 12, 2),
+      courses: const [],
+    ).encode();
+    expect(UserDataExport.decode(text).courses, isEmpty);
+    expect(
+      () => UserDataExport.decode(text, maxBytes: text.length - 1),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('grande demais'),
+        ),
+      ),
+    );
   });
 }
 

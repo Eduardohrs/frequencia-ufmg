@@ -135,10 +135,7 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
                 const SizedBox(height: 12),
                 Text(
                   key: const Key('restore-conflicts'),
-                  '${preview.conflicts.length} aula(s) do backup coincidem '
-                  'com aulas que só existem na sua conta, como '
-                  '${_moment(preview.conflicts.first.kept.startsAt)}. '
-                  'Remova ou ajuste essas aulas antes de restaurar.',
+                  _conflictMessage(preview.conflicts),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
@@ -213,4 +210,16 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
       ),
     ],
   );
+}
+
+String _conflictMessage(List<RestoreConflict> conflicts) {
+  final account = conflicts.where((c) => !c.otherFromBackup).toList();
+  if (account.isNotEmpty) {
+    return '${account.length} aula(s) do backup coincidem com aulas que só '
+        'existem na sua conta, como ${_DataPortabilitySectionState._moment(account.first.other.startsAt)}. '
+        'Remova ou ajuste essas aulas antes de restaurar.';
+  }
+  return 'O backup tem ${conflicts.length} par(es) de aulas no mesmo '
+      'horário, como ${_DataPortabilitySectionState._moment(conflicts.first.restored.startsAt)}. Ajuste '
+      'essas aulas na conta de origem e exporte um novo backup.';
 }
