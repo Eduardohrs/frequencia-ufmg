@@ -185,6 +185,79 @@ void main() {
     expect(target.courses['b']!.name, 'Algoritmos I');
   });
 
+  test(
+    'updates keep createdAt, move updatedAt forward and skip equal records',
+    () async {
+      final backup = UserDataExport.decode(
+        (await _portability(_seeded()).export()).encode(),
+      );
+      final target = _seeded();
+      final later = DateTime.utc(2026, 12, 3);
+      final edited = SessionRecord(
+        id: 's2',
+        startsAt: DateTime.utc(2026, 8, 3, 11),
+        endsAt: DateTime.utc(2026, 8, 3, 13),
+        lessonCount: QuantidadeAulas.two,
+        callCount: NumeroChamadas.two,
+        attendanceStatus: SituacaoFrequencia.absent,
+        absences: 2,
+        createdAt: _created,
+        updatedAt: later,
+      );
+      target.sessions['a']!['s2'] = edited;
+      target.meetings['a']!['m1'] = MeetingRecord(
+        id: 'm1',
+        weekday: DateTime.tuesday,
+        startMinutes: 480,
+        endMinutes: 580,
+        lessonCount: QuantidadeAulas.two,
+        callCount: NumeroChamadas.one,
+        createdAt: _created,
+        updatedAt: _updated,
+      );
+      target.writes = 0;
+
+      await _portability(target).restore(backup);
+
+      final restored = target.sessions['a']!['s2']!;
+      expect(restored.attendanceStatus, SituacaoFrequencia.present);
+      expect(restored.createdAt, _created);
+      expect(restored.updatedAt, later);
+      final meeting = target.meetings['a']!['m1']!;
+      expect(meeting.weekday, DateTime.monday);
+      expect(meeting.updatedAt, DateTime.utc(2026, 12, 2, 12));
+      expect(target.writes, 2);
+    },
+  );
+
+  test('refuses to overlap classes that stay in the account', () async {
+    final backup = UserDataExport.decode(
+      (await _portability(_seeded()).export()).encode(),
+    );
+    final target = _Store();
+    target.courses['other'] = _course('other');
+    target.sessions['other'] = {'x': _session('x')};
+    final portability = _portability(target);
+
+    final preview = await portability.preview(backup);
+    expect(preview.conflicts, hasLength(2));
+    expect(preview.conflicts.first.keptCourseId, 'other');
+    expect(preview.conflicts.first.kept.id, 'x');
+    expect(preview.conflicts.first.restoredCourseId, 'a');
+    expect(preview.conflicts.first.restored.id, 's1');
+    await expectLater(
+      portability.restore(backup),
+      throwsA(
+        isA<RestoreConflictException>().having(
+          (e) => e.conflicts.length,
+          'conflicts',
+          2,
+        ),
+      ),
+    );
+    expect(target.writes, 0);
+  });
+
   group('rejects', () {
     late String valid;
     late Map<String, Object?> root;

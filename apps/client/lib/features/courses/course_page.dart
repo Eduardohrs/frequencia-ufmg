@@ -1459,7 +1459,9 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             null => null,
           },
           portability: UserDataPortability(
-            courses: widget.repository,
+            // Direct Firestore writes: the course API only creates courses for
+            // the current or next term, but a backup may hold older ones.
+            courses: widget.fallbackCourseRepository,
             meetings: widget.meetingRepository,
             sessions: widget.sessionRepository,
             now: DateTime.now,

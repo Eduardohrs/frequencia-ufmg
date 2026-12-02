@@ -13,8 +13,8 @@ import 'academic_repositories.dart';
 const userDataExportFormat = 'frequencia-ufmg-export';
 const userDataExportVersion = 1;
 const _maxCourses = 60;
-const _maxMeetingsPerCourse = 40;
-const _maxSessionsPerCourse = 400;
+const _maxMeetingsPerCourse = 100;
+const _maxSessionsPerCourse = 1000;
 const _timestampKey = r'$timestamp';
 
 final class ExportedCourse {
@@ -170,6 +170,7 @@ final class RestorePreview {
     required this.unchangedCourses,
     required this.meetings,
     required this.sessions,
+    this.conflicts = const [],
   });
 
   final int newCourses;
@@ -177,6 +178,28 @@ final class RestorePreview {
   final int unchangedCourses;
   final int meetings;
   final int sessions;
+
+  /// Classes kept from the account that would overlap a restored class.
+  final List<RestoreConflict> conflicts;
+}
+
+final class RestoreConflict {
+  const RestoreConflict({
+    required this.keptCourseId,
+    required this.kept,
+    required this.restoredCourseId,
+    required this.restored,
+  });
+
+  final String keptCourseId;
+  final SessionRecord kept;
+  final String restoredCourseId;
+  final SessionRecord restored;
+}
+
+final class RestoreConflictException implements Exception {
+  const RestoreConflictException(this.conflicts);
+  final List<RestoreConflict> conflicts;
 }
 
 final class UserDataPortability {
@@ -224,7 +247,10 @@ final class UserDataPortability {
       final current = existing[item.course.id];
       if (current == null) {
         created++;
-      } else if (_same(current.toFirestore(), item.course.toFirestore())) {
+      } else if (_sameContent(
+        current.toFirestore(),
+        item.course.toFirestore(),
+      )) {
         unchanged++;
       } else {
         updated++;
@@ -236,26 +262,133 @@ final class UserDataPortability {
       unchangedCourses: unchanged,
       meetings: backup.meetingCount,
       sessions: backup.sessionCount,
+      conflicts: await _conflicts(backup, existing.keys),
     );
   }
 
-  /// Writes every record by its original id, so running it twice yields the
-  /// same state. Records that exist only in the account are kept.
+  /// Sessions that stay in the account (not overwritten by the backup) must
+  /// not overlap any restored session, in the same or another course.
+  Future<List<RestoreConflict>> _conflicts(
+    UserDataExport backup,
+    Iterable<String> existingCourseIds,
+  ) async {
+    final restored = {
+      for (final item in backup.courses)
+        item.course.id: {for (final session in item.sessions) session.id},
+    };
+    final kept = <(String, SessionRecord)>[
+      for (final courseId in existingCourseIds)
+        for (final session in await sessions.listSessions(courseId))
+          if (!(restored[courseId]?.contains(session.id) ?? false))
+            (courseId, session),
+    ];
+    return [
+      for (final (keptCourseId, keptSession) in kept)
+        for (final item in backup.courses)
+          for (final session in item.sessions)
+            if (session.startsAt.isBefore(keptSession.endsAt) &&
+                keptSession.startsAt.isBefore(session.endsAt))
+              RestoreConflict(
+                keptCourseId: keptCourseId,
+                kept: keptSession,
+                restoredCourseId: item.course.id,
+                restored: session,
+              ),
+    ];
+  }
+
+  /// Writes every record by its original id. Records whose content already
+  /// matches are skipped and existing ones keep their creation time, so
+  /// running it twice yields the same state. Records that exist only in the
+  /// account are kept; a restore that would overlap them is refused.
   Future<void> restore(UserDataExport backup) async {
+    final existingCourses = {
+      for (final course in await courses.listCourses()) course.id: course,
+    };
+    final conflicts = await _conflicts(backup, existingCourses.keys);
+    if (conflicts.isNotEmpty) throw RestoreConflictException(conflicts);
+    final writeTime = now().toUtc();
     for (final item in backup.courses) {
-      await courses.saveCourse(item.course);
-      for (final meeting in item.meetings) {
-        await meetings.saveMeeting(item.course.id, meeting);
+      final courseId = item.course.id;
+      final course = _reconcile(
+        item.course.toFirestore(),
+        existingCourses[courseId]?.toFirestore(),
+        writeTime,
+      );
+      if (course != null) {
+        await courses.saveCourse(CourseRecord.fromFirestore(courseId, course));
       }
+      final isNew = !existingCourses.containsKey(courseId);
+      final currentMeetings = isNew
+          ? const <String, MeetingRecord>{}
+          : {
+              for (final meeting in await meetings.listMeetings(courseId))
+                meeting.id: meeting,
+            };
+      for (final meeting in item.meetings) {
+        final data = _reconcile(
+          meeting.toFirestore(),
+          currentMeetings[meeting.id]?.toFirestore(),
+          writeTime,
+        );
+        if (data != null) {
+          await meetings.saveMeeting(
+            courseId,
+            MeetingRecord.fromFirestore(meeting.id, data),
+          );
+        }
+      }
+      final currentSessions = isNew
+          ? const <String, SessionRecord>{}
+          : {
+              for (final session in await sessions.listSessions(courseId))
+                session.id: session,
+            };
       for (final session in item.sessions) {
-        await sessions.saveSession(item.course.id, session);
+        final data = _reconcile(
+          session.toFirestore(),
+          currentSessions[session.id]?.toFirestore(),
+          writeTime,
+        );
+        if (data != null) {
+          await sessions.saveSession(
+            courseId,
+            SessionRecord.fromFirestore(session.id, data),
+          );
+        }
       }
     }
   }
 }
 
-bool _same(Map<String, Object?> left, Map<String, Object?> right) =>
-    _canonical(_toJson(left)) == _canonical(_toJson(right));
+/// Null when nothing needs writing. A new record keeps the backup's audit
+/// fields; an existing one keeps its createdAt and moves updatedAt forward,
+/// as the Firestore rules require for updates.
+Map<String, Object?>? _reconcile(
+  Map<String, Object?> backup,
+  Map<String, Object?>? current,
+  DateTime writeTime,
+) {
+  if (current == null) return backup;
+  if (_sameContent(backup, current)) return null;
+  final currentUpdated = (current['updatedAt']! as Timestamp).toDate().toUtc();
+  final updated = writeTime.isAfter(currentUpdated)
+      ? writeTime
+      : currentUpdated;
+  return {
+    ...backup,
+    'createdAt': current['createdAt'],
+    'updatedAt': Timestamp.fromDate(updated),
+  };
+}
+
+bool _sameContent(Map<String, Object?> left, Map<String, Object?> right) {
+  Map<String, Object?> content(Map<String, Object?> data) => {...data}
+    ..remove('createdAt')
+    ..remove('updatedAt');
+  return _canonical(_toJson(content(left))) ==
+      _canonical(_toJson(content(right)));
+}
 
 String _checksum(Object? data) =>
     sha256.convert(utf8.encode(_canonical(data))).toString();
