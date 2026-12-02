@@ -1,6 +1,6 @@
 """Diário de Classe grade reader: synthetic JSON shaped like the live contract.
 
-The shape (keys, nesting, latin-1 encoding, two-GET sequence) mirrors what was
+The shape (keys, nesting, UTF-8 encoding, two-GET sequence) mirrors what was
 proven live; every value (codes, names, grades, registros) is invented.
 """
 
@@ -142,7 +142,7 @@ class FakeOpener:
         body = (
             value
             if isinstance(value, bytes)
-            else json.dumps(value, ensure_ascii=False).encode("iso-8859-1")
+            else json.dumps(value, ensure_ascii=False).encode("utf-8")
         )
         return FakeResponse(body, url=request.full_url)
 
@@ -166,6 +166,24 @@ def ticks(values: list[float]) -> Callable[[], float]:
 
 
 # --------------------------------------------------------------------------- happy
+
+
+def test_accented_assessment_names_decode_as_utf8() -> None:
+    # The Diario JAX-RS API serves UTF-8; "Avaliação" must not become
+    # mojibake (UTF-8 bytes wrongly read as latin-1).
+    opener = FakeOpener(payloads=[payload(course(assessments=[assessment(name="Avaliação")]))])
+    courses = client_for(opener).fetch("t", registros=["2025019259"])
+    assert courses[0]["assessments"][0]["name"] == "Avaliação"
+
+
+def test_falls_back_to_latin1_when_not_utf8() -> None:
+    # A latin-1-encoded accented name is invalid UTF-8, so decoding falls back.
+    raw = json.dumps(
+        payload(course(assessments=[assessment(name="Prova é")])), ensure_ascii=False
+    ).encode("iso-8859-1")
+    opener = FakeOpener(payloads=[raw])
+    courses = client_for(opener).fetch("t", registros=["2025019259"])
+    assert courses[0]["assessments"][0]["name"] == "Prova é"
 
 
 def test_reads_the_handshake_then_the_assessments() -> None:
