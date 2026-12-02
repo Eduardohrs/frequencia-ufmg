@@ -104,8 +104,9 @@ class _AttendancePageState extends State<AttendancePage> {
   Future<String?> _save(
     SessionRecord source,
     SituacaoFrequencia status,
-    int? absences,
-  ) async {
+    int? absences, {
+    bool undo = false,
+  }) async {
     try {
       late SessionRecord updated;
       var queuedOffline = false;
@@ -204,6 +205,27 @@ class _AttendancePageState extends State<AttendancePage> {
         _message(
           'Salvo no aparelho. A sincronização continuará automaticamente.',
         );
+      } else if (mounted) {
+        final previous = source.attendanceStatus;
+        _message(
+          undo ? 'Alteração desfeita.' : 'Frequência salva.',
+          action: undo
+              ? null
+              : SnackBarAction(
+                  key: const Key('attendance-undo'),
+                  label: 'Desfazer',
+                  onPressed: () => unawaited(
+                    _save(
+                      updated,
+                      previous ?? SituacaoFrequencia.pending,
+                      previous == null ? null : source.absences,
+                      undo: true,
+                    ).then((error) {
+                      if (error != null && mounted) _message(error);
+                    }),
+                  ),
+                ),
+        );
       }
       return null;
     } catch (_) {
@@ -211,11 +233,11 @@ class _AttendancePageState extends State<AttendancePage> {
     }
   }
 
-  void _message(String value) {
+  void _message(String value, {SnackBarAction? action}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger
       ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(value)));
+      ..showSnackBar(SnackBar(content: Text(value), action: action));
   }
 
   @override
@@ -276,7 +298,7 @@ class _AttendancePageState extends State<AttendancePage> {
     final pendingCount = _sessions.where(_isPending).length;
     final upcomingCount = _sessions.where(_isUpcoming).length;
     final registeredCount = _sessions
-        .where((item) => item.attendanceStatus != null)
+        .where((item) => item.absences != null)
         .length;
     return AppStateTransition(
       stateKey: const ValueKey('attendance-loaded'),

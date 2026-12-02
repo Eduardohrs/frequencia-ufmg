@@ -14,7 +14,7 @@ class CourseIdentity {
   final String label;
 
   static const _identities = <CourseIdentity>[
-    CourseIdentity(color: Color(0xFF187A4B), symbol: 'Σ', label: 'Exatas'),
+    CourseIdentity(color: Color(0xFF4B55A8), symbol: 'Σ', label: 'Exatas'),
     CourseIdentity(color: Color(0xFF2667A8), symbol: '∿', label: 'Circuitos'),
     CourseIdentity(color: Color(0xFFA45725), symbol: '{}', label: 'Computação'),
     CourseIdentity(color: Color(0xFF7952A3), symbol: '◇', label: 'Humanas'),

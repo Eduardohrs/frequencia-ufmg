@@ -349,6 +349,100 @@ void main() {
     expect(find.text('Saiu mais cedo • 1 falta'), findsOneWidget);
   });
 
+  testWidgets('undoes a saved attendance from the confirmation', (
+    tester,
+  ) async {
+    final repository = _FakeRepository([_session('undo', now)]);
+    final gateway = _SessionGateway(now);
+    await tester.pumpWidget(
+      _app(
+        repository,
+        _Logger(),
+        location,
+        now,
+        sessionGateway: gateway,
+        sessionWritesEnabled: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byTooltip(RegExp('(Registrar|Editar) frequência de 01/08/2026')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Salvar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Frequência salva.'), findsOneWidget);
+    expect(find.text('Presente • 0 faltas'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('attendance-undo')));
+    await tester.pumpAndSettle();
+    expect(gateway.attendanceCalls.last.status, 'pendente');
+    expect(gateway.attendanceCalls.last.useDefaultAbsences, isFalse);
+    expect(gateway.attendanceCalls.last.correctedAbsences, isNull);
+    expect(find.text('Alteração desfeita.'), findsOneWidget);
+    expect(find.byKey(const Key('attendance-undo')), findsNothing);
+    expect(find.text('Presente • 0 faltas'), findsNothing);
+
+    await tester.tap(
+      find.byTooltip(RegExp('(Registrar|Editar) frequência de 01/08/2026')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('attendance-status')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saiu mais cedo').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('attendance-absences')), '1');
+    await tester.tap(find.widgetWithText(FilledButton, 'Salvar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saiu mais cedo • 1 falta'), findsOneWidget);
+
+    await tester.tap(
+      find.byTooltip(RegExp('(Registrar|Editar) frequência de 01/08/2026')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('attendance-status')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ausente').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('attendance-absences')), '2');
+    await tester.tap(find.widgetWithText(FilledButton, 'Salvar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('attendance-undo')));
+    await tester.pumpAndSettle();
+    expect(gateway.attendanceCalls.last.status, 'saiu_mais_cedo');
+    expect(gateway.attendanceCalls.last.correctedAbsences, 1);
+    expect(find.text('Saiu mais cedo • 1 falta'), findsOneWidget);
+  });
+
+  testWidgets('reports a failed undo', (tester) async {
+    final repository = _FakeRepository([_session('undo', now)]);
+    final gateway = _SessionGateway(now);
+    await tester.pumpWidget(
+      _app(
+        repository,
+        _Logger(),
+        location,
+        now,
+        sessionGateway: gateway,
+        sessionWritesEnabled: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byTooltip(RegExp('(Registrar|Editar) frequência de 01/08/2026')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Salvar'));
+    await tester.pumpAndSettle();
+
+    gateway.failNext = StateError('offline');
+    await tester.tap(find.byKey(const Key('attendance-undo')));
+    await tester.pumpAndSettle();
+    expect(find.text('Não foi possível salvar a frequência.'), findsOneWidget);
+    expect(find.text('Presente • 0 faltas'), findsOneWidget);
+  });
+
   testWidgets('queues attendance in Firestore when Android loses the backend', (
     tester,
   ) async {
@@ -733,6 +827,7 @@ final class _SessionGateway implements BackendSessionGateway {
 
   final DateTime updatedAt;
   final Object? failure;
+  Object? failNext;
   final attendanceCalls =
       <
         ({
@@ -755,6 +850,10 @@ final class _SessionGateway implements BackendSessionGateway {
     int? correctedAbsences,
   }) async {
     if (failure case final error?) throw error;
+    if (failNext case final error?) {
+      failNext = null;
+      throw error;
+    }
     attendanceCalls.add((
       courseId: courseId,
       sessionId: sessionId,
