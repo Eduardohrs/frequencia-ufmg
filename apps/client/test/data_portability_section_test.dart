@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'package:frequencia_ufmg/data/academic_repositories.dart';
 import 'package:frequencia_ufmg/data/user_data_export.dart';
+import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/settings/backup_file_io.dart';
 import 'package:frequencia_ufmg/features/settings/data_portability_section.dart';
 
@@ -44,8 +45,11 @@ final class _Repos
   Future<void> saveMeeting(String courseId, MeetingRecord meeting) async {}
   @override
   Future<void> deleteMeeting(String courseId, String meetingId) async {}
+  final sessions = <String, List<SessionRecord>>{};
+
   @override
-  Future<List<SessionRecord>> listSessions(String courseId) async => [];
+  Future<List<SessionRecord>> listSessions(String courseId) async =>
+      sessions[courseId] ?? const [];
   @override
   Future<void> saveSession(String courseId, SessionRecord session) async {}
   @override
@@ -162,6 +166,7 @@ void main() {
     expect(find.text('Backup restaurado.'), findsOneWidget);
     expect(restored, 1);
 
+    repos.courses['a'] = _course('a', 'Algoritmos I');
     repos.saveError = StateError('offline');
     await tester.tap(find.byKey(const Key('settings-restore')));
     await tester.pumpAndSettle();
@@ -169,6 +174,71 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('A restauração parou no meio'), findsOneWidget);
     expect(restored, 1);
+  });
+
+  testWidgets('blocks a restore that overlaps classes kept in the account', (
+    tester,
+  ) async {
+    SessionRecord session(String id) => SessionRecord(
+      id: id,
+      startsAt: DateTime.utc(2026, 8, 3, 11),
+      endsAt: DateTime.utc(2026, 8, 3, 13),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.one,
+      createdAt: _at,
+      updatedAt: _at,
+    );
+    repos.sessions['a'] = [session('kept')];
+    files.toOpen = UserDataExport(
+      exportedAt: DateTime.utc(2026, 11, 20, 12),
+      courses: [
+        ExportedCourse(
+          course: _course('b', 'Cálculo III'),
+          meetings: const [],
+          sessions: [session('restored')],
+        ),
+      ],
+    ).encode();
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('restore-conflicts')), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('restore-confirm')))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+
+    // A class added between the preview and the confirmation still blocks.
+    repos.sessions.clear();
+    await tester.tap(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    repos.sessions['a'] = [session('kept')];
+    await tester.tap(find.byKey(const Key('restore-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Nada foi gravado'), findsOneWidget);
+    expect(repos.courses.keys, ['a']);
+  });
+
+  testWidgets('explains a preview that cannot reach the account', (
+    tester,
+  ) async {
+    files.toOpen = UserDataExport(
+      exportedAt: DateTime.utc(2026, 11, 20, 12),
+      courses: const [],
+    ).encode();
+    repos.listError = StateError('offline');
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      find.textContaining('Não foi possível comparar o backup'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('explains unreadable files and ignores a cancelled pick', (

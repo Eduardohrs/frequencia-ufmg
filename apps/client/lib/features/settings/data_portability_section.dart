@@ -45,9 +45,12 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
     try {
       final backup = await widget.portability.export();
       final day = backup.exportedAt.toIso8601String().substring(0, 10);
+      final text = backup.encode();
+      // Never hand over a file that this app could not restore.
+      UserDataExport.decode(text);
       final saved = await widget.files.save(
         'frequencia-ufmg-backup-$day.json',
-        backup.encode(),
+        text,
       );
       if (saved) {
         _message(
@@ -66,7 +69,14 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
     await _guard(() async {
       backup = await _read();
       if (backup case final loaded?) {
-        preview = await widget.portability.preview(loaded);
+        try {
+          preview = await widget.portability.preview(loaded);
+        } catch (_) {
+          _message(
+            'Não foi possível comparar o backup com sua conta. Verifique a '
+            'conexão e tente de novo.',
+          );
+        }
       }
     });
     if (backup == null || preview == null || !mounted) return;
@@ -77,6 +87,11 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
         await widget.portability.restore(backup!);
         _message('Backup restaurado.');
         widget.onRestored?.call();
+      } on RestoreConflictException {
+        _message(
+          'Algumas aulas do backup coincidem com aulas da sua conta. Nada '
+          'foi gravado.',
+        );
       } catch (_) {
         _message(
           'A restauração parou no meio. Tente de novo: ela pode ser repetida '
@@ -116,6 +131,17 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
                 '${preview.meetings} horários e ${preview.sessions} aulas '
                 'regravados',
               ),
+              if (preview.conflicts.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  key: const Key('restore-conflicts'),
+                  '${preview.conflicts.length} aula(s) do backup coincidem '
+                  'com aulas que só existem na sua conta, como '
+                  '${_moment(preview.conflicts.first.kept.startsAt)}. '
+                  'Remova ou ajuste essas aulas antes de restaurar.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
               const SizedBox(height: 12),
               const Text(
                 'Disciplinas que não estão no backup continuam na sua conta.',
@@ -129,12 +155,20 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
             ),
             FilledButton(
               key: const Key('restore-confirm'),
-              onPressed: () => Navigator.of(context).pop(true),
+              onPressed: preview.conflicts.isEmpty
+                  ? () => Navigator.of(context).pop(true)
+                  : null,
               child: const Text('Restaurar'),
             ),
           ],
         ),
       );
+
+  static String _moment(DateTime value) {
+    final local = value.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${_date(value)} ${two(local.hour)}:${two(local.minute)}';
+  }
 
   static String _date(DateTime value) {
     final local = value.toLocal();
