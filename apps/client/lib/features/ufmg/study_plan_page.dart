@@ -15,7 +15,6 @@ class StudyPlanPage extends StatefulWidget {
 
 class _StudyPlanPageState extends State<StudyPlanPage> {
   late Future<StudyPlanLoad> _load = widget.source.load();
-  int _selected = 0;
 
   void _retry() => setState(() {
     _load = widget.source.load();
@@ -53,7 +52,6 @@ class _StudyPlanPageState extends State<StudyPlanPage> {
                 'matrícula e planos" e toque em "Sincronizar tudo".',
           );
         }
-        final selected = _selected < plan.plans.length ? _selected : 0;
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 820),
@@ -65,33 +63,17 @@ class _StudyPlanPageState extends State<StudyPlanPage> {
                 _Enrollment(enrollment: plan.enrollment),
                 const SizedBox(height: 24),
                 Text(
-                  'Planejamento curricular',
+                  'Plano de estudos vigente',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 8),
                 if (plan.plans.isEmpty)
                   const Text('Nenhum plano de estudos encontrado no SIGA.')
-                else ...[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final (index, item) in plan.plans.indexed)
-                        ChoiceChip(
-                          key: Key('study-plan-choice-$index'),
-                          label: Text(_planLabel(item)),
-                          selected: index == selected,
-                          onSelected: (_) => setState(() => _selected = index),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
+                else
                   _Plan(
-                    key: ValueKey(selected),
-                    plan: plan.plans[selected],
+                    plan: plan.plans.first,
                     currentTerm: plan.enrollment.term,
                   ),
-                ],
               ],
             ),
           ),
@@ -100,12 +82,6 @@ class _StudyPlanPageState extends State<StudyPlanPage> {
     ),
   );
 }
-
-String _planLabel(StudyPlan plan) => switch (plan.kind) {
-  StudyPlanKind.current => 'Vigente',
-  StudyPlanKind.simulated =>
-    plan.createdAt == null ? 'Simulado' : 'Simulado de ${plan.createdAt}',
-};
 
 String _term(String term) => term.replaceFirst('-', '/');
 
@@ -201,7 +177,7 @@ class _Enrollment extends StatelessWidget {
 }
 
 class _Plan extends StatelessWidget {
-  const _Plan({required this.plan, required this.currentTerm, super.key});
+  const _Plan({required this.plan, required this.currentTerm});
 
   final StudyPlan plan;
   final String? currentTerm;
@@ -254,9 +230,7 @@ class _Plan extends StatelessWidget {
       for (final semester in plan.semesters)
         Card(
           child: ExpansionTile(
-            key: PageStorageKey(
-              'study-plan-${plan.kind.name}-${semester.term}',
-            ),
+            key: PageStorageKey('study-plan-${semester.term}'),
             initiallyExpanded: semester.term == currentTerm,
             title: Text(_term(semester.term)),
             subtitle: Text(
@@ -264,6 +238,7 @@ class _Plan extends StatelessWidget {
                 'Carga horária total: ${semester.workload.label}',
                 if (semester.globalGrade != null)
                   'Nota semestral global: ${semester.globalGrade}',
+                ?semester.situacao,
               ].join(' · '),
             ),
             children: [
@@ -283,33 +258,18 @@ class _Activity extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final details = [
-      activity.workload.label,
-      if (activity.referencePeriod != null)
-        '${activity.referencePeriod}º período',
-      ?activity.group,
-    ].join(' · ');
-    final prerequisites = [
-      ...activity.prerequisites,
-      ?activity.additionalPrerequisite,
-    ];
+    final details = [activity.workload.label, ?activity.group].join(' · ');
     final result = [
       if (activity.grade != null) 'Nota ${activity.grade}',
       if (activity.attendance != null) 'Frequência ${activity.attendance}',
+      if (activity.conceito != null) 'Conceito ${activity.conceito}',
       ?activity.status,
     ].join(' · ');
     return ListTile(
       title: Text('${activity.code} · ${activity.title}'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (activity.subject != null) Text(activity.subject!),
-          Text(details),
-          if (prerequisites.isNotEmpty)
-            Text('Pré-requisitos: ${prerequisites.join('; ')}'),
-          if (result.isNotEmpty) Text(result),
-          if (activity.notes != null) Text(activity.notes!),
-        ],
+        children: [Text(details), if (result.isNotEmpty) Text(result)],
       ),
     );
   }
