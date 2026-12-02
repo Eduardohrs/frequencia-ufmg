@@ -1,3 +1,6 @@
+import '../../data/user_data_export.dart';
+import 'backup_file_io.dart';
+import 'data_portability_section.dart';
 import '../../data/app_update.dart';
 import 'app_update_tile.dart';
 import 'dart:async';
@@ -213,6 +216,9 @@ class AppSettingsPage extends StatelessWidget {
     this.campusSelection,
     this.onCampusChanged,
     this.openExternalUri,
+    this.portability,
+    this.backupFiles,
+    this.onRestored,
     this.appUpdateChecker,
     super.key,
   });
@@ -228,6 +234,9 @@ class AppSettingsPage extends StatelessWidget {
   final CampusSelectionGateway? campusSelection;
   final VoidCallback? onCampusChanged;
   final Future<bool> Function(Uri uri)? openExternalUri;
+  final UserDataPortability? portability;
+  final BackupFileIo? backupFiles;
+  final VoidCallback? onRestored;
   final AppUpdateChecker? appUpdateChecker;
 
   Future<void> _openUfmgMail(BuildContext context) async {
@@ -345,6 +354,12 @@ class AppSettingsPage extends StatelessWidget {
               trailing: const Icon(Icons.open_in_new),
               onTap: () => _openUfmgMail(context),
             ),
+            if (portability case final portability?)
+              DataPortabilitySection(
+                portability: portability,
+                files: backupFiles ?? const FilePickerBackupFileIo(),
+                onRestored: onRestored,
+              ),
             const SizedBox(height: 24),
             TextButton.icon(
               onPressed: onSignOut,

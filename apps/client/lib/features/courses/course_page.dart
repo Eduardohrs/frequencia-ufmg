@@ -1,3 +1,5 @@
+import '../settings/backup_file_io.dart';
+import '../../data/user_data_export.dart';
 import '../../data/app_update.dart';
 import '../navigation/product_navigation.dart';
 import '../settings/settings_page.dart';
@@ -89,6 +91,7 @@ class CoursePage extends StatefulWidget {
     this.gradeRepository,
     this.noticeRepository,
     this.moodleInboxRepository,
+    this.backupFiles,
     this.appUpdateChecker,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
@@ -126,6 +129,7 @@ class CoursePage extends StatefulWidget {
   final CourseGradeRepository? gradeRepository;
   final CourseNoticeRepository? noticeRepository;
   final MoodleInboxRepository? moodleInboxRepository;
+  final BackupFileIo? backupFiles;
   final AppUpdateChecker? appUpdateChecker;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
@@ -1467,6 +1471,16 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             ),
             null => null,
           },
+          portability: UserDataPortability(
+            // Direct Firestore writes: the course API only creates courses for
+            // the current or next term, but a backup may hold older ones.
+            courses: widget.fallbackCourseRepository,
+            meetings: widget.meetingRepository,
+            sessions: widget.sessionRepository,
+            now: DateTime.now,
+          ),
+          backupFiles: widget.backupFiles,
+          onRestored: () => unawaited(_load()),
           appUpdateChecker: widget.appUpdateChecker,
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
