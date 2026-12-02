@@ -200,18 +200,12 @@ Future<void> main() async {
           : null,
       androidOfflineQueueEnabled:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
-      // The web build is always current; only the APK can fall behind.
-      // coverage:ignore-start
-      appUpdateChecker:
-          !kIsWeb &&
-              defaultTargetPlatform == TargetPlatform.android &&
-              appReleaseVersion.isNotEmpty
-          ? AppUpdateChecker(
-              client: http.Client(),
-              currentVersion: appReleaseVersion,
-            )
-          : null,
-      // coverage:ignore-end
+      appUpdateChecker: appUpdateCheckerFor(
+        isWeb: kIsWeb,
+        platform: defaultTargetPlatform,
+        version: appReleaseVersion,
+        client: http.Client.new,
+      ),
     ),
   );
   await logger.logEvent('app_started');

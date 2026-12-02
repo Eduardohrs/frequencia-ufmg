@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/data/app_update.dart';
 import 'package:http/http.dart' as http;
@@ -148,5 +149,25 @@ void main() {
       client: MockClient((_) async => throw http.ClientException('offline')),
     );
     expect(await offline.check(), isNull);
+  });
+
+  test('only stamped Android builds check for updates', () {
+    final client = MockClient((_) async => http.Response('', 404));
+    AppUpdateChecker? build(
+      bool web,
+      TargetPlatform platform,
+      String version,
+    ) => appUpdateCheckerFor(
+      isWeb: web,
+      platform: platform,
+      version: version,
+      client: () => client,
+    );
+    final android = build(false, TargetPlatform.android, '0.0.200');
+    expect(android?.currentVersion, '0.0.200');
+    expect(android?.client, same(client));
+    expect(build(true, TargetPlatform.android, '0.0.200'), isNull);
+    expect(build(false, TargetPlatform.iOS, '0.0.200'), isNull);
+    expect(build(false, TargetPlatform.android, ''), isNull);
   });
 }

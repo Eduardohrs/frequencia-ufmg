@@ -1,9 +1,21 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// The version this build was released as (`--dart-define=APP_VERSION`).
 const appReleaseVersion = String.fromEnvironment('APP_VERSION');
+
+/// The checker for this build. The web build is always current, so only an
+/// Android APK stamped with its release version looks for a newer one.
+AppUpdateChecker? appUpdateCheckerFor({
+  required bool isWeb,
+  required TargetPlatform platform,
+  required String version,
+  required http.Client Function() client,
+}) => !isWeb && platform == TargetPlatform.android && version.isNotEmpty
+    ? AppUpdateChecker(client: client(), currentVersion: version)
+    : null;
 
 final class AppUpdate {
   const AppUpdate({
