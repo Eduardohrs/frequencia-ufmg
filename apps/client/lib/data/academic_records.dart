@@ -6,6 +6,73 @@ import 'course_policy.dart';
 export 'course_policy.dart';
 import 'firestore_schema.dart';
 
+/// Calms SHOUTING course names for display. A name that is written entirely in
+/// uppercase — as UFMG delivers them, e.g. "ANÁLISE DE CIRCUITOS ELÉTRICOS II"
+/// — is converted to title case. Everything else is returned unchanged: user
+/// nicknames, names that already carry lowercase letters, short acronyms such
+/// as "POO", and code-like tokens such as "HHH008". Missing source accents are
+/// not invented; only the casing is calmed.
+String prettyCourseName(String raw) {
+  final trimmed = raw.trim();
+  final hasLetters = trimmed.toLowerCase() != trimmed.toUpperCase();
+  final isUpper = trimmed == trimmed.toUpperCase();
+  if (!hasLetters || !isUpper || trimmed.runes.length <= 4) return raw;
+  // Single tokens that carry digits (e.g. "HHH008", "FIS086") are codes.
+  if (!trimmed.contains(' ') && trimmed.contains(RegExp(r'\d'))) return raw;
+
+  const connectors = {
+    'de',
+    'da',
+    'do',
+    'das',
+    'dos',
+    'e',
+    'em',
+    'para',
+    'por',
+    'com',
+    'a',
+    'o',
+    'as',
+    'os',
+    'ao',
+    'aos',
+    'à',
+    'às',
+    'no',
+    'na',
+    'nos',
+    'nas',
+    'um',
+    'uma',
+    'ou',
+  };
+  final roman = RegExp(r'^(I{1,3}|IV|VI{0,3}|IX|X{1,3})$');
+  final letterRun = RegExp(r'\p{L}+', unicode: true);
+
+  final tokens = trimmed.split(RegExp(r'\s+'));
+  final out = <String>[];
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i];
+    if (roman.hasMatch(token)) {
+      out.add(token);
+      continue;
+    }
+    final lower = token.toLowerCase();
+    if (i > 0 && connectors.contains(lower)) {
+      out.add(lower);
+      continue;
+    }
+    out.add(
+      lower.replaceAllMapped(
+        letterRun,
+        (match) => '${match[0]![0].toUpperCase()}${match[0]!.substring(1)}',
+      ),
+    );
+  }
+  return out.join(' ');
+}
+
 final class CourseRecord {
   const CourseRecord({
     this.nickname,
@@ -59,7 +126,7 @@ final class CourseRecord {
   final String name;
   final String? nickname;
 
-  String get displayName => nickname ?? name;
+  String get displayName => nickname ?? prettyCourseName(name);
 
   /// Compact names are presentation only; official codes remain stable keys.
   String get shortName {
