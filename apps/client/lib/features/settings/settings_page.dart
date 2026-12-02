@@ -1,3 +1,5 @@
+import '../../data/app_update.dart';
+import 'app_update_tile.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -211,6 +213,7 @@ class AppSettingsPage extends StatelessWidget {
     this.campusSelection,
     this.onCampusChanged,
     this.openExternalUri,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -225,6 +228,7 @@ class AppSettingsPage extends StatelessWidget {
   final CampusSelectionGateway? campusSelection;
   final VoidCallback? onCampusChanged;
   final Future<bool> Function(Uri uri)? openExternalUri;
+  final AppUpdateChecker? appUpdateChecker;
 
   Future<void> _openUfmgMail(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -256,6 +260,11 @@ class AppSettingsPage extends StatelessWidget {
             ),
             Text(user.email),
             const SizedBox(height: 24),
+            if (appUpdateChecker case final checker?)
+              AppUpdateTile(
+                checker: checker,
+                openUri: openExternalUri ?? _openExternal,
+              ),
             if (attendance case final c?)
               ListenableBuilder(
                 listenable: c,

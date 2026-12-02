@@ -1,3 +1,4 @@
+import '../data/app_update.dart';
 import '../design/course_visuals.dart';
 
 import 'dart:async';
@@ -47,6 +48,7 @@ class AuthGate extends StatefulWidget {
     this.overviewReadsEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -77,6 +79,7 @@ class AuthGate extends StatefulWidget {
   final bool overviewReadsEnabled;
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
+  final AppUpdateChecker? appUpdateChecker;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -198,6 +201,7 @@ class _AuthGateState extends State<AuthGate> {
             overviewReadsEnabled: widget.overviewReadsEnabled,
             androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
             checkpointDeliveryUpdates: widget.checkpointDeliveryUpdates,
+            appUpdateChecker: widget.appUpdateChecker,
             onSignOut: () async {
               final confirmed = await showDialog<bool>(
                 context: context,

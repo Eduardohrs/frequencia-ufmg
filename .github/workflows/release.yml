@@ -92,7 +92,8 @@ jobs:
             --dart-define="ENABLE_PYTHON_SCHEDULE_WRITES=$ENABLE_PYTHON_SCHEDULE_WRITES" \
             --dart-define="ENABLE_PYTHON_SESSION_WRITES=$ENABLE_PYTHON_SESSION_WRITES" \
             --dart-define="ENABLE_PYTHON_OVERVIEW_READS=$ENABLE_PYTHON_OVERVIEW_READS" \
-            --dart-define="PYTHON_BACKEND_ORIGIN=$PYTHON_BACKEND_ORIGIN"
+            --dart-define="PYTHON_BACKEND_ORIGIN=$PYTHON_BACKEND_ORIGIN" \
+            --dart-define="APP_VERSION=$APP_VERSION"
       - name: Verify APK signing certificate
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
@@ -111,6 +112,8 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk \
             "frequencia-ufmg-$APP_VERSION.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "frequencia-ufmg.apk"
+          sha256sum frequencia-ufmg.apk | awk '{print $1}' > frequencia-ufmg.apk.sha256
+          echo "APK_SHA256=$(cat frequencia-ufmg.apk.sha256)" >> "$GITHUB_ENV"
           (cd build/web && zip -qr "../../frequencia-ufmg-web-$APP_VERSION.zip" .)
       - name: Publish GitHub release
         env:
@@ -119,7 +122,9 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             "frequencia-ufmg-$APP_VERSION.apk" \
             "frequencia-ufmg.apk" \
+            "frequencia-ufmg.apk.sha256" \
             "frequencia-ufmg-web-$APP_VERSION.zip" \
             --repo "$GITHUB_REPOSITORY" \
+            --notes "APK SHA-256: $APK_SHA256" \
             --generate-notes \
             --title "Frequência UFMG $APP_VERSION"
