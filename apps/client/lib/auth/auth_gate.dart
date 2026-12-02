@@ -1,4 +1,5 @@
 import '../data/account_erasure.dart';
+import '../data/app_update.dart';
 import '../design/course_visuals.dart';
 
 import 'dart:async';
@@ -49,6 +50,7 @@ class AuthGate extends StatefulWidget {
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
     this.accountErasureFactory,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -79,6 +81,7 @@ class AuthGate extends StatefulWidget {
   final bool overviewReadsEnabled;
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
+  final AppUpdateChecker? appUpdateChecker;
 
   /// Builds the eraser used by "Excluir conta e dados"; null hides it.
   final AccountErasure Function(String userId)? accountErasureFactory;
@@ -221,6 +224,7 @@ class _AuthGateState extends State<AuthGate> {
               },
               null => null,
             },
+            appUpdateChecker: widget.appUpdateChecker,
             onSignOut: () async {
               final confirmed = await showDialog<bool>(
                 context: context,

@@ -2,6 +2,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'data/ufmg_credential_vault.dart';
 import 'data/account_erasure.dart';
 import 'data/material_file_cache_factory.dart';
+import 'package:http/http.dart' as http;
+import 'data/app_update.dart';
 import 'dart:async';
 
 import 'features/navigation/product_navigation.dart';
@@ -218,6 +220,12 @@ Future<void> main() async {
         ],
       ),
       // coverage:ignore-end
+      appUpdateChecker: appUpdateCheckerFor(
+        isWeb: kIsWeb,
+        platform: defaultTargetPlatform,
+        version: appReleaseVersion,
+        client: http.Client.new,
+      ),
     ),
   );
   await logger.logEvent('app_started');
@@ -250,6 +258,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
     this.accountErasureFactory,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -279,6 +288,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final bool overviewReadsEnabled;
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
+  final AppUpdateChecker? appUpdateChecker;
 
   /// Builds the eraser used by "Excluir conta e dados"; null hides it.
   final AccountErasure Function(String userId)? accountErasureFactory;
@@ -331,6 +341,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           androidOfflineQueueEnabled: androidOfflineQueueEnabled,
           checkpointDeliveryUpdates: checkpointDeliveryUpdates,
           accountErasureFactory: accountErasureFactory,
+          appUpdateChecker: appUpdateChecker,
         ),
       ),
     );

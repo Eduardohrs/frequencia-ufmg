@@ -348,10 +348,15 @@ final class UserDataPortability {
     };
     final slots = <_Slot>[];
     final restored = <String, Set<String>>{};
+    // Courses whose online status the restore flips: pairs of their kept
+    // classes may start or stop clashing, so those pairs are checked too.
+    final flipped = <String>{};
     for (final item in backup.courses) {
       final id = item.course.id;
-      online.remove(id);
-      if (item.course.modality == CourseModality.online) online.add(id);
+      final wasOnline = online.remove(id);
+      final isOnline = item.course.modality == CourseModality.online;
+      if (isOnline) online.add(id);
+      if (existing.containsKey(id) && wasOnline != isOnline) flipped.add(id);
       restored[id] = {for (final session in item.sessions) session.id};
       for (final session in item.sessions) {
         if (_occupies(session)) slots.add(_Slot(id, session, fromBackup: true));
@@ -372,7 +377,12 @@ final class UserDataPortability {
       for (var j = i + 1; j < slots.length; j++) {
         final b = slots[j];
         if (!b.session.startsAt.isBefore(a.session.endsAt)) break;
-        if (!a.fromBackup && !b.fromBackup) continue;
+        if (!a.fromBackup &&
+            !b.fromBackup &&
+            !flipped.contains(a.courseId) &&
+            !flipped.contains(b.courseId)) {
+          continue;
+        }
         if (a.courseId != b.courseId &&
             (online.contains(a.courseId) || online.contains(b.courseId))) {
           continue;

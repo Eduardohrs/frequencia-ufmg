@@ -1,5 +1,6 @@
 import '../settings/backup_file_io.dart';
 import '../../data/user_data_export.dart';
+import '../../data/app_update.dart';
 import '../navigation/product_navigation.dart';
 import '../settings/settings_page.dart';
 import '../settings/automatic_attendance_controller.dart';
@@ -92,6 +93,7 @@ class CoursePage extends StatefulWidget {
     this.moodleInboxRepository,
     this.backupFiles,
     this.onDeleteAccount,
+    this.appUpdateChecker,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -135,6 +137,7 @@ class CoursePage extends StatefulWidget {
   /// accepted the deletion.
   final Future<void> Function(Future<void> Function() stopDeviceWork)?
   onDeleteAccount;
+  final AppUpdateChecker? appUpdateChecker;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -748,7 +751,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         operation: AuditedOperation.ufmgSessionStatus,
         action: widget.ufmgSessionGateway!.getUFMGSessionStatus,
       );
-      if (!status.connected) {
+      if (!status.connected && !await _renewUfmgSession(status)) {
         emitOperationalEvent(widget.logger, 'academic_auto_sync_skipped', {
           ...fields,
           'reason': status.reauthenticationRequired
@@ -785,6 +788,16 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
     }
   }
 
+  /// UFMG expired the session: renew it with the password the person chose
+  /// to keep on this Android device, so automatic sync doesn't stop until
+  /// they reconnect by hand. UFMG/DTI authorized this silent renewal in
+  /// person (Edu, 2026-12-01; confirmed in-thread 2026-12-02). Without a
+  /// saved password, or on the web, the reconnect notice appears as before.
+  Future<bool> _renewUfmgSession(PythonUFMGSessionStatus status) async {
+    if (!status.reauthenticationRequired) return false;
+    return silentUfmgReconnector(widget.ufmgSessionGateway!, widget.logger)();
+  }
+
   Future<void> _runAutomaticUFMGSync() async {
     if (widget.academicSyncSchedule case final schedule?
         when _academicSync != null) {
@@ -809,7 +822,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         operation: AuditedOperation.ufmgSessionStatus,
         action: gateway.getUFMGSessionStatus,
       );
-      if (!status.connected) {
+      if (!status.connected && !await _renewUfmgSession(status)) {
         unawaited(
           widget.logger.logEvent(
             'ufmg_sync_skipped',
@@ -1483,6 +1496,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             },
             null => null,
           },
+          appUpdateChecker: widget.appUpdateChecker,
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
             await _signOut();

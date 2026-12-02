@@ -526,6 +526,28 @@ void main() {
     expect(target.courses.keys, isNot(contains('old')));
     expect(target.sessions.keys, isNot(contains('old')));
   });
+
+  test(
+    'a course the backup makes in-person rechecks its kept classes',
+    () async {
+      final source = _Store();
+      source.courses['b'] = _course('b');
+      final backup = await _portability(source).export();
+      final target = _Store();
+      target.courses['b'] = _course('b', modality: CourseModality.online);
+      target.sessions['b'] = {'live': _session('live')};
+      target.courses['a'] = _course('a');
+      target.sessions['a'] = {'s1': _session('s1')};
+
+      final conflicts = (await _portability(target).preview(backup)).conflicts;
+      expect(conflicts, hasLength(1));
+      expect(conflicts.single.otherFromBackup, isFalse);
+      expect(
+        {conflicts.single.restored.id, conflicts.single.other.id},
+        {'live', 's1'},
+      );
+    },
+  );
 }
 
 String _checksumOf(Map<String, Object?> data) {
