@@ -5504,7 +5504,6 @@ void main() {
         _sigaPlan(grade: null, attendance: null, status: null),
         _sigaPlan(term: '2026-1'),
         _sigaPlan(code: 'DCC204'),
-        _sigaPlan(kind: 'simulado'),
         null,
       ]) {
         await pumpHub(
@@ -6988,14 +6987,12 @@ final class _StudyPlanReader implements StudyPlanDocumentReader {
 Map<String, Object?> _sigaPlan({
   String code = 'DCC203',
   String term = '2026-2',
-  String kind = 'vigente',
   String? grade = '85,0',
   String? attendance = 'S',
   String? status = 'APROVADA',
 }) => studyPlanDocument(
   plans: [
     studyPlanJson(
-      kind: kind,
       semesters: [
         {
           'term': term,
