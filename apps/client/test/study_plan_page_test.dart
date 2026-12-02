@@ -31,8 +31,7 @@ void main() {
     );
     expect(find.text('Matrícula atual · 2026/2'), findsOneWidget);
     expect(find.text('DCC001 · Algoritmos · 60 h'), findsOneWidget);
-    expect(find.text('Vigente'), findsOneWidget);
-    expect(find.text('Simulado de 25/11/26 14:23'), findsOneWidget);
+    expect(find.text('Plano de estudos vigente'), findsOneWidget);
     expect(
       find.text('O SIGA aponta 1 inconsistência neste plano'),
       findsOneWidget,
@@ -44,7 +43,10 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Carga horária total: 360 h · Nota semestral global: 80,50'),
+      find.text(
+        'Carga horária total: 360 h · Nota semestral global: 80,50 · '
+        'Integralizado',
+      ),
       findsOneWidget,
     );
     expect(find.text('Carga horária total: 360–420 h'), findsOneWidget);
@@ -57,29 +59,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('DCC001 · ALGORITMOS I'), findsOneWidget);
     expect(
-      find.text('60 h · 1º período · Obrigatórias / Núcleo Específico'),
+      find.text('60 h · Obrigatórias / Núcleo Específico'),
       findsOneWidget,
     );
-    expect(find.text('Pré-requisitos: DCC000 - INTRODUCAO'), findsOneWidget);
     expect(find.text('Nota 85,0 · Frequência S · Aprovado'), findsOneWidget);
   });
 
-  testWidgets('switches to a simulated plan without warnings', (tester) async {
-    await open(tester, _Reader([studyPlanDocument()]));
-
-    await tester.tap(find.byKey(const Key('study-plan-choice-1')));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('study-plan-warnings')), findsNothing);
-    expect(find.text('2026/2'), findsOneWidget);
-  });
-
-  testWidgets('shows every optional field and plural warnings', (tester) async {
+  testWidgets('shows conceito, situação and plural warnings', (tester) async {
     final document = studyPlanDocument(
       enrollment: {'term': null, 'courses': <Object?>[]},
       plans: [
         studyPlanJson(
-          kind: 'simulado',
           warnings: [
             for (final _ in [1, 2])
               {'term': '2027-1', 'description': 'Choque', 'detectedAt': 'x'},
@@ -89,22 +79,19 @@ void main() {
               'term': '2027-1',
               'workload': {'min': 30, 'max': 30},
               'globalGrade': null,
+              'situacao': 'Em curso',
               'activities': [
                 studyPlanActivityJson(
-                  subject: 'Tópicos em redes',
-                  notes: 'Turma especial',
-                  additional: 'Autorização do colegiado',
-                  prerequisites: const [],
+                  group: null,
                   grade: null,
                   attendance: null,
-                  status: null,
-                  period: null,
+                  status: 'Aprovado',
+                  conceito: 'B',
                 ),
               ],
             },
           ],
         ),
-        studyPlanJson(semesters: const []),
       ],
     );
     await open(tester, _Reader([document]));
@@ -114,27 +101,24 @@ void main() {
       find.text('Nenhuma disciplina matriculada no semestre atual.'),
       findsOneWidget,
     );
-    expect(find.text('Simulado'), findsOneWidget);
     expect(
       find.text('O SIGA aponta 2 inconsistências neste plano'),
       findsOneWidget,
     );
     await tester.tap(find.text('2027/1'));
     await tester.pumpAndSettle();
-    expect(find.text('Tópicos em redes'), findsOneWidget);
-    expect(find.text('Turma especial'), findsOneWidget);
-    expect(
-      find.text('Pré-requisitos: Autorização do colegiado'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('60 h · Obrigatórias / Núcleo Específico'),
-      findsOneWidget,
-    );
-    expect(find.text('Carga horária total: 30 h'), findsOneWidget);
+    expect(find.text('60 h'), findsOneWidget);
+    expect(find.text('Conceito B · Aprovado'), findsOneWidget);
+    expect(find.text('Carga horária total: 30 h · Em curso'), findsOneWidget);
+  });
 
-    await tester.tap(find.byKey(const Key('study-plan-choice-1')));
-    await tester.pumpAndSettle();
+  testWidgets('explains a plan that has no semesters', (tester) async {
+    await open(
+      tester,
+      _Reader([
+        studyPlanDocument(plans: [studyPlanJson(semesters: const [])]),
+      ]),
+    );
     expect(find.text('Este plano não tem semestres.'), findsOneWidget);
   });
 
@@ -183,7 +167,7 @@ void main() {
     expect(find.byKey(const Key('study-plan-error')), findsOneWidget);
     await tester.tap(find.text('Tentar novamente'));
     await tester.pumpAndSettle();
-    expect(find.text('Vigente'), findsOneWidget);
+    expect(find.text('Plano de estudos vigente'), findsOneWidget);
   });
 }
 
