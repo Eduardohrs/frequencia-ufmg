@@ -534,7 +534,11 @@ void main() {
     expect(find.text('Suas disciplinas'), findsOneWidget);
     await tester.tap(find.byKey(const Key('profile-menu')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Sair da conta'));
+    await tester.scrollUntilVisible(
+      find.text('Sair da conta'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(find.text('Sair da conta'));
     await tester.pumpAndSettle();
 
@@ -598,7 +602,11 @@ void main() {
     expect(find.text('Suas disciplinas'), findsOneWidget);
     await tester.tap(find.byKey(const Key('profile-menu')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Sair da conta'));
+    await tester.scrollUntilVisible(
+      find.text('Sair da conta'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(find.text('Sair da conta'));
     await tester.pumpAndSettle();
 

@@ -1,0 +1,182 @@
+import 'package:flutter/material.dart';
+
+import '../../data/user_data_export.dart';
+import 'backup_file_io.dart';
+
+/// "Seus dados" in Ajustes: export a portable backup and restore it after a
+/// preview. Nothing is written before the person confirms the preview.
+class DataPortabilitySection extends StatefulWidget {
+  const DataPortabilitySection({
+    required this.portability,
+    required this.files,
+    this.onRestored,
+    super.key,
+  });
+
+  final UserDataPortability portability;
+  final BackupFileIo files;
+  final VoidCallback? onRestored;
+
+  @override
+  State<DataPortabilitySection> createState() => _DataPortabilitySectionState();
+}
+
+class _DataPortabilitySectionState extends State<DataPortabilitySection> {
+  bool _busy = false;
+
+  void _message(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _guard(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _export() => _guard(() async {
+    try {
+      final backup = await widget.portability.export();
+      final day = backup.exportedAt.toIso8601String().substring(0, 10);
+      final saved = await widget.files.save(
+        'frequencia-ufmg-backup-$day.json',
+        backup.encode(),
+      );
+      if (saved) {
+        _message(
+          'Backup salvo: ${backup.courses.length} disciplinas e '
+          '${backup.sessionCount} aulas.',
+        );
+      }
+    } catch (_) {
+      _message('Não foi possível exportar seus dados.');
+    }
+  });
+
+  Future<void> _restore() async {
+    UserDataExport? backup;
+    RestorePreview? preview;
+    await _guard(() async {
+      backup = await _read();
+      if (backup case final loaded?) {
+        preview = await widget.portability.preview(loaded);
+      }
+    });
+    if (backup == null || preview == null || !mounted) return;
+    final confirmed = await _confirm(backup!, preview!);
+    if (confirmed != true) return;
+    await _guard(() async {
+      try {
+        await widget.portability.restore(backup!);
+        _message('Backup restaurado.');
+        widget.onRestored?.call();
+      } catch (_) {
+        _message(
+          'A restauração parou no meio. Tente de novo: ela pode ser repetida '
+          'com segurança.',
+        );
+      }
+    });
+  }
+
+  Future<UserDataExport?> _read() async {
+    try {
+      final text = await widget.files.open();
+      return text == null ? null : UserDataExport.decode(text);
+    } on FormatException catch (error) {
+      _message(error.message);
+    } catch (_) {
+      _message('Não foi possível ler o backup.');
+    }
+    return null;
+  }
+
+  Future<bool?> _confirm(UserDataExport backup, RestorePreview preview) =>
+      showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Restaurar backup?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Backup de ${_date(backup.exportedAt)}.'),
+              const SizedBox(height: 12),
+              Text('${preview.newCourses} disciplinas novas'),
+              Text('${preview.updatedCourses} disciplinas atualizadas'),
+              Text('${preview.unchangedCourses} disciplinas sem mudança'),
+              Text(
+                '${preview.meetings} horários e ${preview.sessions} aulas '
+                'regravados',
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Disciplinas que não estão no backup continuam na sua conta.',
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              key: const Key('restore-confirm'),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Restaurar'),
+            ),
+          ],
+        ),
+      );
+
+  static String _date(DateTime value) {
+    final local = value.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(local.day)}/${two(local.month)}/${local.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+        child: Text(
+          'Seus dados',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+      ),
+      ListTile(
+        key: const Key('settings-export'),
+        leading: const Icon(Icons.download_outlined),
+        title: const Text('Exportar meus dados'),
+        subtitle: const Text(
+          'Disciplinas, horários e frequências em um arquivo',
+        ),
+        trailing: _busy
+            ? const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+        enabled: !_busy,
+        onTap: _export,
+      ),
+      ListTile(
+        key: const Key('settings-restore'),
+        leading: const Icon(Icons.restore_outlined),
+        title: const Text('Restaurar de um backup'),
+        subtitle: const Text('Mostra o que muda antes de gravar'),
+        enabled: !_busy,
+        onTap: _restore,
+      ),
+    ],
+  );
+}

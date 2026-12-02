@@ -1,0 +1,335 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/academic_repositories.dart';
+import 'package:frequencia_ufmg/data/calendar_status.dart';
+import 'package:frequencia_ufmg/data/user_data_export.dart';
+import 'package:frequencia_ufmg/domain/attendance.dart';
+
+final _created = DateTime.utc(2026, 7, 1);
+final _updated = DateTime.utc(2026, 7, 2);
+
+CourseRecord _course(String id, {String name = 'Algoritmos I'}) => CourseRecord(
+  id: id,
+  code: 'DCC${id.hashCode.abs() % 900 + 100}',
+  name: name,
+  nickname: id == 'b' ? 'ALG' : null,
+  workload: 60,
+  term: '2026-2',
+  startsOn: id == 'a' ? DateTime.utc(2026, 8, 3) : null,
+  endsOn: id == 'a' ? DateTime.utc(2026, 12, 5) : null,
+  createdAt: _created,
+  updatedAt: _updated,
+);
+
+MeetingRecord _meeting(String id) => MeetingRecord(
+  id: id,
+  weekday: DateTime.monday,
+  startMinutes: 480,
+  endMinutes: 580,
+  lessonCount: QuantidadeAulas.two,
+  callCount: NumeroChamadas.one,
+  createdAt: _created,
+  updatedAt: _updated,
+);
+
+SessionRecord _session(String id, {SituacaoFrequencia? status}) =>
+    SessionRecord(
+      id: id,
+      startsAt: DateTime.utc(2026, 8, 3, 11),
+      endsAt: DateTime.utc(2026, 8, 3, 13),
+      lessonCount: QuantidadeAulas.two,
+      callCount: NumeroChamadas.two,
+      attendanceStatus: status,
+      absences: status == null ? null : 0,
+      calendarStatus: SessionCalendarStatus.scheduled,
+      assessmentTitle: id == 's2' ? 'Prova 1' : null,
+      createdAt: _created,
+      updatedAt: _updated,
+    );
+
+final class _Store
+    implements CourseRepository, MeetingRepository, SessionRepository {
+  final courses = <String, CourseRecord>{};
+  final meetings = <String, Map<String, MeetingRecord>>{};
+  final sessions = <String, Map<String, SessionRecord>>{};
+  var writes = 0;
+
+  @override
+  Future<List<CourseRecord>> listCourses() async => courses.values.toList();
+  @override
+  Future<void> saveCourse(CourseRecord course) async {
+    writes++;
+    courses[course.id] = course;
+  }
+
+  @override
+  Future<void> deleteCourse(String courseId) async => courses.remove(courseId);
+  @override
+  Future<List<MeetingRecord>> listMeetings(String courseId) async =>
+      (meetings[courseId] ?? {}).values.toList();
+  @override
+  Future<void> saveMeeting(String courseId, MeetingRecord meeting) async {
+    writes++;
+    (meetings[courseId] ??= {})[meeting.id] = meeting;
+  }
+
+  @override
+  Future<void> deleteMeeting(String courseId, String meetingId) async =>
+      meetings[courseId]?.remove(meetingId);
+  @override
+  Future<List<SessionRecord>> listSessions(String courseId) async =>
+      (sessions[courseId] ?? {}).values.toList();
+  @override
+  Future<void> saveSession(String courseId, SessionRecord session) async {
+    writes++;
+    (sessions[courseId] ??= {})[session.id] = session;
+  }
+
+  @override
+  Future<void> deleteSession(String courseId, String sessionId) async =>
+      sessions[courseId]?.remove(sessionId);
+
+  String snapshot() => jsonEncode({
+    for (final id in (courses.keys.toList()..sort()))
+      id: {
+        'course': courses[id]!.toFirestore().toString(),
+        'meetings': [
+          for (final key in ((meetings[id] ?? {}).keys.toList()..sort()))
+            meetings[id]![key]!.toFirestore().toString(),
+        ],
+        'sessions': [
+          for (final key in ((sessions[id] ?? {}).keys.toList()..sort()))
+            sessions[id]![key]!.toFirestore().toString(),
+        ],
+      },
+  });
+}
+
+UserDataPortability _portability(_Store store) => UserDataPortability(
+  courses: store,
+  meetings: store,
+  sessions: store,
+  now: () => DateTime.utc(2026, 12, 2, 12),
+);
+
+_Store _seeded() {
+  final store = _Store();
+  store.courses['b'] = _course('b');
+  store.courses['a'] = _course('a', name: 'CÁLCULO III');
+  store.meetings['a'] = {'m1': _meeting('m1')};
+  store.sessions['a'] = {
+    's2': _session('s2', status: SituacaoFrequencia.present),
+    's1': _session('s1'),
+  };
+  return store;
+}
+
+void main() {
+  test('exports, decodes and restores into an empty account', () async {
+    final source = _seeded();
+    final backup = await _portability(source).export();
+    expect(backup.courses.map((c) => c.course.id), ['a', 'b']);
+    expect(backup.meetingCount, 1);
+    expect(backup.sessionCount, 2);
+    expect(backup.courses.first.sessions.map((s) => s.id), ['s1', 's2']);
+
+    final text = backup.encode();
+    expect(text, isNot(contains('token')));
+    final decoded = UserDataExport.decode(text);
+    expect(decoded.exportedAt, DateTime.utc(2026, 12, 2, 12));
+    expect(decoded.encode(), text);
+
+    final target = _Store();
+    final portability = _portability(target);
+    final preview = await portability.preview(decoded);
+    expect(preview.newCourses, 2);
+    expect(preview.updatedCourses, 0);
+    expect(preview.unchangedCourses, 0);
+    expect(preview.meetings, 1);
+    expect(preview.sessions, 2);
+
+    await portability.restore(decoded);
+    expect(target.snapshot(), source.snapshot());
+    expect(target.courses['a']!.startsOn, DateTime.utc(2026, 8, 3));
+    expect(target.courses['b']!.nickname, 'ALG');
+    expect(
+      target.sessions['a']!['s2']!.attendanceStatus,
+      SituacaoFrequencia.present,
+    );
+  });
+
+  test('restore is idempotent and keeps records only in the account', () async {
+    final source = _seeded();
+    final backup = UserDataExport.decode(
+      (await _portability(source).export()).encode(),
+    );
+    final target = _seeded();
+    target.courses['extra'] = _course('extra');
+    target.courses['b'] = _course('b', name: 'Outro nome');
+    final portability = _portability(target);
+
+    final preview = await portability.preview(backup);
+    expect(preview.newCourses, 0);
+    expect(preview.updatedCourses, 1);
+    expect(preview.unchangedCourses, 1);
+
+    await portability.restore(backup);
+    final once = target.snapshot();
+    await portability.restore(backup);
+    expect(target.snapshot(), once);
+    expect(target.courses.keys, containsAll(['a', 'b', 'extra']));
+    expect(target.courses['b']!.name, 'Algoritmos I');
+  });
+
+  group('rejects', () {
+    late String valid;
+    late Map<String, Object?> root;
+
+    setUp(() async {
+      valid = (await _portability(_seeded()).export()).encode();
+      root = jsonDecode(valid) as Map<String, Object?>;
+    });
+
+    void rejects(String text, Matcher message) => expect(
+      () => UserDataExport.decode(text),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, 'message', message),
+      ),
+    );
+
+    test('a truncated file', () {
+      rejects(valid.substring(0, valid.length ~/ 2), contains('incompleto'));
+    });
+
+    test('a tampered file', () {
+      rejects(
+        valid.replaceFirst('Algoritmos I', 'Algoritmos X'),
+        contains('checksum'),
+      );
+      rejects(jsonEncode({...root, 'sha256': 7}), contains('checksum'));
+    });
+
+    test('another format, version or shape', () {
+      rejects(
+        jsonEncode({...root, 'format': 'x'}),
+        contains('não é um backup'),
+      );
+      rejects(jsonEncode({...root, 'version': 2}), contains('Versão'));
+      rejects(jsonEncode({...root, 'extra': 1}), contains('Estrutura'));
+      rejects(jsonEncode([1]), contains('Estrutura'));
+      rejects(jsonEncode({...root, 'exportedAt': 'ontem'}), contains('Data'));
+    });
+
+    String signed(Map<String, Object?> data) {
+      // Builds a file with a correct checksum around arbitrary data by
+      // reusing the encoder on an empty export and swapping the payload.
+      final empty =
+          jsonDecode(
+                UserDataExport(
+                  exportedAt: DateTime.utc(2026),
+                  courses: const [],
+                ).encode(),
+              )
+              as Map<String, Object?>;
+      expect(empty['data'], {'courses': []});
+      return jsonEncode({...empty, 'data': data, 'sha256': _checksumOf(data)});
+    }
+
+    test('duplicated, invalid or schema-breaking records', () {
+      final data = root['data']! as Map<String, Object?>;
+      final courses = data['courses']! as List<Object?>;
+      final first = courses.first! as Map<String, Object?>;
+      rejects(
+        signed({
+          'courses': [first, first],
+        }),
+        contains('Disciplina repetida'),
+      );
+      final meeting = (first['meetings']! as List).first;
+      rejects(
+        signed({
+          'courses': [
+            {
+              ...first,
+              'meetings': [meeting, meeting],
+            },
+          ],
+        }),
+        contains('Horário repetido'),
+      );
+      final session = (first['sessions']! as List).first;
+      rejects(
+        signed({
+          'courses': [
+            {
+              ...first,
+              'sessions': [session, session],
+            },
+          ],
+        }),
+        contains('Aula repetida'),
+      );
+      for (final id in ['', ' a', 'a/b', '..', 'x' * 129, 7]) {
+        rejects(
+          signed({
+            'courses': [
+              {...first, 'id': id},
+            ],
+          }),
+          contains('Identificador'),
+        );
+      }
+      rejects(
+        signed({
+          'courses': [
+            {
+              ...first,
+              'document': {
+                ...(first['document']! as Map<String, Object?>),
+                'createdAt': {r'$timestamp': 'nunca'},
+              },
+            },
+          ],
+        }),
+        contains('Data inválida'),
+      );
+      rejects(
+        signed({
+          'courses': [
+            {...first, 'document': 'texto'},
+          ],
+        }),
+        contains('Estrutura'),
+      );
+      rejects(
+        signed({'courses': List.filled(61, first)}),
+        contains('Estrutura'),
+      );
+    });
+  });
+
+  test('refuses to export more courses than a backup may hold', () async {
+    final store = _Store();
+    for (var i = 0; i < 61; i++) {
+      store.courses['c$i'] = _course('c$i');
+    }
+    expect(() => _portability(store).export(), throwsA(isA<FormatException>()));
+  });
+}
+
+String _checksumOf(Map<String, Object?> data) {
+  // Same canonical form as the encoder: sorted keys, compact JSON.
+  Object? sorted(Object? value) => switch (value) {
+    Map() => {
+      for (final key in (value.keys.cast<String>().toList()..sort()))
+        key: sorted(value[key]),
+    },
+    List() => [for (final item in value) sorted(item)],
+    _ => value,
+  };
+  return sha256.convert(utf8.encode(jsonEncode(sorted(data)))).toString();
+}

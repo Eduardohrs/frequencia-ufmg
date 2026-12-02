@@ -31,6 +31,8 @@ import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/backend/academic_sync_progress.dart';
 import 'fixtures/academic_sync_fixture.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
+import 'package:frequencia_ufmg/data/user_data_export.dart';
+import 'package:frequencia_ufmg/features/settings/backup_file_io.dart';
 import 'package:frequencia_ufmg/data/course_diario_snapshot.dart';
 import 'package:frequencia_ufmg/data/course_grade_snapshot.dart';
 import 'package:frequencia_ufmg/data/course_notice_snapshot.dart';
@@ -1443,6 +1445,57 @@ void main() {
     );
   }
 
+  testWidgets('restoring a backup from Ajustes reloads the course list', (
+    tester,
+  ) async {
+    final repository = _FakeCourseRepository();
+    final backup = UserDataExport(
+      exportedAt: DateTime.utc(2026, 11, 20),
+      courses: [
+        ExportedCourse(
+          course: CourseRecord(
+            id: 'restored',
+            code: 'DCC203',
+            name: 'Programação Orientada a Objetos',
+            workload: 60,
+            term: '2026-2',
+            createdAt: DateTime.utc(2026, 7, 1),
+            updatedAt: DateTime.utc(2026, 7, 1),
+          ),
+          meetings: const [],
+          sessions: const [],
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      _NavigationApp(
+        home: CoursePage(
+          repository: repository,
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          now: () => DateTime.utc(2026, 12, 2, 12),
+          backupFiles: _BackupFiles(backup.encode()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final listCalls = repository.listCalls;
+    await tester.tap(find.byKey(const Key('profile-menu')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('restore-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('Backup restaurado.'), findsOneWidget);
+    expect(repository.courses.map((course) => course.id), ['restored']);
+    expect(repository.listCalls, greaterThan(listCalls + 1));
+  });
+
   for (var failure = 0; failure < 3; failure++) {
     testWidgets(
       'first checkpoint route and logout cleanup (failure=$failure)',
@@ -1489,7 +1542,11 @@ void main() {
         await tester.tap(find.byKey(const Key('profile-menu')));
         await tester.pumpAndSettle();
         expect(find.text('Histórico de capturas'), findsNothing);
-        await tester.ensureVisible(find.text('Sair da conta'));
+        await tester.scrollUntilVisible(
+          find.text('Sair da conta'),
+          300,
+          scrollable: find.byType(Scrollable).last,
+        );
         await tester.tap(find.text('Sair da conta'));
         await tester.pumpAndSettle();
         expect(calls, contains('deactivate'));
@@ -4331,7 +4388,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('profile-menu')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Sair da conta'));
+    await tester.scrollUntilVisible(
+      find.text('Sair da conta'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(find.text('Sair da conta'));
     await tester.pumpAndSettle();
     expect(logoutCalls, 1);
@@ -7715,4 +7776,15 @@ final class _EmptyStudyPlanReader implements StudyPlanDocumentReader {
 
   @override
   Future<StudyPlanDocument?> read({required bool cacheOnly}) async => null;
+}
+
+final class _BackupFiles implements BackupFileIo {
+  _BackupFiles(this.contents);
+  final String contents;
+
+  @override
+  Future<String?> open() async => contents;
+
+  @override
+  Future<bool> save(String fileName, String contents) async => true;
 }

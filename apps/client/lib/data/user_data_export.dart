@@ -1,0 +1,327 @@
+import 'dart:convert';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
+
+import 'academic_records.dart';
+import 'academic_repositories.dart';
+
+/// Portable, versioned copy of the data a student typed into the app:
+/// courses, weekly meetings and per-class attendance. Data that the app
+/// re-derives from UFMG/Moodle (snapshots, sync state), credentials and logs
+/// are never part of it.
+const userDataExportFormat = 'frequencia-ufmg-export';
+const userDataExportVersion = 1;
+const _maxCourses = 60;
+const _maxMeetingsPerCourse = 40;
+const _maxSessionsPerCourse = 400;
+const _timestampKey = r'$timestamp';
+
+final class ExportedCourse {
+  const ExportedCourse({
+    required this.course,
+    required this.meetings,
+    required this.sessions,
+  });
+
+  final CourseRecord course;
+  final List<MeetingRecord> meetings;
+  final List<SessionRecord> sessions;
+}
+
+final class UserDataExport {
+  const UserDataExport({required this.exportedAt, required this.courses});
+
+  final DateTime exportedAt;
+  final List<ExportedCourse> courses;
+
+  int get meetingCount =>
+      courses.fold(0, (total, item) => total + item.meetings.length);
+  int get sessionCount =>
+      courses.fold(0, (total, item) => total + item.sessions.length);
+
+  /// Serialises with a SHA-256 checksum over the canonical data block.
+  String encode() {
+    final data = {
+      'courses': [
+        for (final item in courses)
+          {
+            'id': item.course.id,
+            'document': _toJson(item.course.toFirestore()),
+            'meetings': [
+              for (final meeting in item.meetings)
+                {'id': meeting.id, 'document': _toJson(meeting.toFirestore())},
+            ],
+            'sessions': [
+              for (final session in item.sessions)
+                {'id': session.id, 'document': _toJson(session.toFirestore())},
+            ],
+          },
+      ],
+    };
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': userDataExportFormat,
+      'version': userDataExportVersion,
+      'exportedAt': exportedAt.toUtc().toIso8601String(),
+      'sha256': _checksum(data),
+      'data': data,
+    });
+  }
+
+  /// Strictly parses an exported file. Throws [FormatException] for anything
+  /// truncated, tampered, from another format/version, or outside the schema.
+  static UserDataExport decode(String text) {
+    try {
+      return _decode(text);
+    } on FormatException {
+      rethrow;
+    } on Object {
+      throw const FormatException('Estrutura de backup inválida.');
+    }
+  }
+
+  static UserDataExport _decode(String text) {
+    final Object? root;
+    try {
+      root = jsonDecode(text);
+    } on FormatException {
+      throw const FormatException('O arquivo está incompleto ou corrompido.');
+    }
+    final map = _map(root, const {
+      'format',
+      'version',
+      'exportedAt',
+      'sha256',
+      'data',
+    });
+    if (map['format'] != userDataExportFormat) {
+      throw const FormatException('Este arquivo não é um backup do app.');
+    }
+    if (map['version'] != userDataExportVersion) {
+      throw const FormatException('Versão de backup não suportada.');
+    }
+    final data = _map(map['data'], const {'courses'});
+    if (map['sha256'] is! String || map['sha256'] != _checksum(data)) {
+      throw const FormatException(
+        'O arquivo foi alterado ou está incompleto (checksum inválido).',
+      );
+    }
+    final exportedAt = DateTime.tryParse(map['exportedAt'] as String? ?? '');
+    if (exportedAt == null) throw const FormatException('Data inválida.');
+    final rawCourses = _list(data['courses'], _maxCourses);
+    final courses = <ExportedCourse>[];
+    final courseIds = <String>{};
+    for (final raw in rawCourses) {
+      final entry = _map(raw, const {'id', 'document', 'meetings', 'sessions'});
+      final id = _id(entry['id']);
+      if (!courseIds.add(id)) {
+        throw const FormatException('Disciplina repetida.');
+      }
+      final meetings = <MeetingRecord>[];
+      final meetingIds = <String>{};
+      for (final item in _list(entry['meetings'], _maxMeetingsPerCourse)) {
+        final meeting = _map(item, const {'id', 'document'});
+        final meetingId = _id(meeting['id']);
+        if (!meetingIds.add(meetingId)) {
+          throw const FormatException('Horário repetido.');
+        }
+        meetings.add(
+          MeetingRecord.fromFirestore(
+            meetingId,
+            _fromJson(meeting['document']) as Map<String, Object?>,
+          ),
+        );
+      }
+      final sessions = <SessionRecord>[];
+      final sessionIds = <String>{};
+      for (final item in _list(entry['sessions'], _maxSessionsPerCourse)) {
+        final session = _map(item, const {'id', 'document'});
+        final sessionId = _id(session['id']);
+        if (!sessionIds.add(sessionId)) {
+          throw const FormatException('Aula repetida.');
+        }
+        sessions.add(
+          SessionRecord.fromFirestore(
+            sessionId,
+            _fromJson(session['document']) as Map<String, Object?>,
+          ),
+        );
+      }
+      courses.add(
+        ExportedCourse(
+          course: CourseRecord.fromFirestore(
+            id,
+            _fromJson(entry['document']) as Map<String, Object?>,
+          ),
+          meetings: meetings,
+          sessions: sessions,
+        ),
+      );
+    }
+    return UserDataExport(exportedAt: exportedAt.toUtc(), courses: courses);
+  }
+}
+
+/// What a restore would do, shown before anything is written.
+final class RestorePreview {
+  const RestorePreview({
+    required this.newCourses,
+    required this.updatedCourses,
+    required this.unchangedCourses,
+    required this.meetings,
+    required this.sessions,
+  });
+
+  final int newCourses;
+  final int updatedCourses;
+  final int unchangedCourses;
+  final int meetings;
+  final int sessions;
+}
+
+final class UserDataPortability {
+  const UserDataPortability({
+    required this.courses,
+    required this.meetings,
+    required this.sessions,
+    required this.now,
+  });
+
+  final CourseRepository courses;
+  final MeetingRepository meetings;
+  final SessionRepository sessions;
+  final DateTime Function() now;
+
+  Future<UserDataExport> export() async {
+    final list = await courses.listCourses();
+    if (list.length > _maxCourses) {
+      throw const FormatException('Disciplinas demais para exportar.');
+    }
+    final sorted = [...list]..sort((a, b) => a.id.compareTo(b.id));
+    return UserDataExport(
+      exportedAt: now().toUtc(),
+      courses: [
+        for (final course in sorted)
+          ExportedCourse(
+            course: course,
+            meetings: [...await meetings.listMeetings(course.id)]
+              ..sort((a, b) => a.id.compareTo(b.id)),
+            sessions: [...await sessions.listSessions(course.id)]
+              ..sort((a, b) => a.id.compareTo(b.id)),
+          ),
+      ],
+    );
+  }
+
+  Future<RestorePreview> preview(UserDataExport backup) async {
+    final existing = {
+      for (final course in await courses.listCourses()) course.id: course,
+    };
+    var created = 0;
+    var updated = 0;
+    var unchanged = 0;
+    for (final item in backup.courses) {
+      final current = existing[item.course.id];
+      if (current == null) {
+        created++;
+      } else if (_same(current.toFirestore(), item.course.toFirestore())) {
+        unchanged++;
+      } else {
+        updated++;
+      }
+    }
+    return RestorePreview(
+      newCourses: created,
+      updatedCourses: updated,
+      unchangedCourses: unchanged,
+      meetings: backup.meetingCount,
+      sessions: backup.sessionCount,
+    );
+  }
+
+  /// Writes every record by its original id, so running it twice yields the
+  /// same state. Records that exist only in the account are kept.
+  Future<void> restore(UserDataExport backup) async {
+    for (final item in backup.courses) {
+      await courses.saveCourse(item.course);
+      for (final meeting in item.meetings) {
+        await meetings.saveMeeting(item.course.id, meeting);
+      }
+      for (final session in item.sessions) {
+        await sessions.saveSession(item.course.id, session);
+      }
+    }
+  }
+}
+
+bool _same(Map<String, Object?> left, Map<String, Object?> right) =>
+    _canonical(_toJson(left)) == _canonical(_toJson(right));
+
+String _checksum(Object? data) =>
+    sha256.convert(utf8.encode(_canonical(data))).toString();
+
+String _canonical(Object? value) => jsonEncode(_sorted(value));
+
+Object? _sorted(Object? value) => switch (value) {
+  Map() => {
+    for (final key in (value.keys.cast<String>().toList()..sort()))
+      key: _sorted(value[key]),
+  },
+  List() => [for (final item in value) _sorted(item)],
+  _ => value,
+};
+
+Object? _toJson(Object? value) => switch (value) {
+  Timestamp() => {_timestampKey: value.toDate().toUtc().toIso8601String()},
+  Map() => {
+    for (final entry in value.entries)
+      entry.key as String: _toJson(entry.value),
+  },
+  List() => [for (final item in value) _toJson(item)],
+  _ => value,
+};
+
+Object? _fromJson(Object? value) {
+  if (value is Map) {
+    if (value.length == 1 && value.containsKey(_timestampKey)) {
+      final parsed = DateTime.tryParse(value[_timestampKey] as String? ?? '');
+      if (parsed == null) throw const FormatException('Data inválida.');
+      return Timestamp.fromDate(parsed.toUtc());
+    }
+    return <String, Object?>{
+      for (final entry in value.entries)
+        entry.key as String: _fromJson(entry.value),
+    };
+  }
+  if (value is List) return [for (final item in value) _fromJson(item)];
+  return value;
+}
+
+Map<String, Object?> _map(Object? value, Set<String> keys) {
+  if (value is! Map<String, Object?> ||
+      value.length != keys.length ||
+      !value.keys.every(keys.contains)) {
+    throw const FormatException('Estrutura de backup inválida.');
+  }
+  return value;
+}
+
+List<Object?> _list(Object? value, int max) {
+  if (value is! List<Object?> || value.length > max) {
+    throw const FormatException('Estrutura de backup inválida.');
+  }
+  return value;
+}
+
+String _id(Object? value) {
+  if (value is! String ||
+      value.isEmpty ||
+      value.length > 128 ||
+      value.trim() != value ||
+      value.contains('/') ||
+      value == '.' ||
+      value == '..') {
+    throw const FormatException('Identificador inválido.');
+  }
+  return value;
+}

@@ -1,3 +1,5 @@
+import '../settings/backup_file_io.dart';
+import '../../data/user_data_export.dart';
 import '../navigation/product_navigation.dart';
 import '../settings/settings_page.dart';
 import '../settings/automatic_attendance_controller.dart';
@@ -88,6 +90,7 @@ class CoursePage extends StatefulWidget {
     this.gradeRepository,
     this.noticeRepository,
     this.moodleInboxRepository,
+    this.backupFiles,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
     this.sessionWritesEnabled = false,
@@ -124,6 +127,7 @@ class CoursePage extends StatefulWidget {
   final CourseGradeRepository? gradeRepository;
   final CourseNoticeRepository? noticeRepository;
   final MoodleInboxRepository? moodleInboxRepository;
+  final BackupFileIo? backupFiles;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -1454,6 +1458,14 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             ),
             null => null,
           },
+          portability: UserDataPortability(
+            courses: widget.repository,
+            meetings: widget.meetingRepository,
+            sessions: widget.sessionRepository,
+            now: DateTime.now,
+          ),
+          backupFiles: widget.backupFiles,
+          onRestored: () => unawaited(_load()),
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
             await _signOut();
