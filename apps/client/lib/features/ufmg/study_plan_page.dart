@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../data/academic_records.dart' show prettyCourseName;
 import '../../data/study_plan.dart';
+import '../../design/app_theme.dart';
 
 /// Read-only view of the SIGA study plans: current enrollment first, then the
 /// current ("vigente") or a simulated plan, semester by semester.
@@ -167,7 +169,7 @@ class _Enrollment extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(
-                  '${course.code} · ${course.name} · ${course.workload} h',
+                  '${course.code} · ${prettyCourseName(course.name)} · ${course.workload} h',
                 ),
               ),
         ],
@@ -189,7 +191,9 @@ class _Plan extends StatelessWidget {
       if (plan.warnings.isNotEmpty)
         Card(
           key: const Key('study-plan-warnings'),
-          color: Theme.of(context).colorScheme.errorContainer,
+          // SIGA inconsistencies are advisories the student can't fix here:
+          // warn, don't alarm. Red stays for errors and absences.
+          color: _warning(context).withValues(alpha: .14),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -199,7 +203,7 @@ class _Plan extends StatelessWidget {
                   children: [
                     Icon(
                       Icons.warning_amber_outlined,
-                      color: Theme.of(context).colorScheme.onErrorContainer,
+                      color: _warning(context),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -266,7 +270,7 @@ class _Activity extends StatelessWidget {
       ?activity.status,
     ].join(' · ');
     return ListTile(
-      title: Text('${activity.code} · ${activity.title}'),
+      title: Text('${activity.code} · ${prettyCourseName(activity.title)}'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [Text(details), if (result.isNotEmpty) Text(result)],
@@ -274,3 +278,7 @@ class _Activity extends StatelessWidget {
     );
   }
 }
+
+Color _warning(BuildContext context) =>
+    Theme.of(context).extension<AppSemanticColors>()?.warning ??
+    Theme.of(context).colorScheme.tertiary;
