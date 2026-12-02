@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 
+import '../../data/user_data_export.dart';
+
 /// Platform file dialogs for the user's own backup file.
 abstract interface class BackupFileIo {
   /// Returns false when the person cancels the save dialog.
@@ -36,7 +38,7 @@ final class FilePickerBackupFileIo implements BackupFileIo {
     );
     if (file == null) return null;
     final bytes = await file.xFile.readAsBytes();
-    if (bytes.length > 5 * 1024 * 1024) {
+    if (bytes.length > maxBackupBytes) {
       throw const FormatException('O arquivo é grande demais para um backup.');
     }
     try {
