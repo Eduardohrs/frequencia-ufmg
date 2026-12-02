@@ -139,6 +139,25 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
+              if (preview.duplicateCodes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  key: const Key('restore-duplicate-codes'),
+                  'Sua conta já tem outra disciplina com o código '
+                  '${preview.duplicateCodes.join(', ')}. Exclua ou altere '
+                  'essa disciplina antes de restaurar.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              if (preview.expiredCourses > 0) ...[
+                const SizedBox(height: 12),
+                Text(
+                  key: const Key('restore-expired'),
+                  '${preview.expiredCourses} disciplina(s) de semestres '
+                  'encerrados ficam só no arquivo: o app apaga semestres '
+                  'encerrados há mais de 30 dias.',
+                ),
+              ],
               const SizedBox(height: 12),
               const Text(
                 'Disciplinas que não estão no backup continuam na sua conta.',
@@ -152,7 +171,7 @@ class _DataPortabilitySectionState extends State<DataPortabilitySection> {
             ),
             FilledButton(
               key: const Key('restore-confirm'),
-              onPressed: preview.conflicts.isEmpty
+              onPressed: !preview.blocked
                   ? () => Navigator.of(context).pop(true)
                   : null,
               child: const Text('Restaurar'),

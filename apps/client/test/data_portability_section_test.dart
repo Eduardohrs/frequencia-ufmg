@@ -11,7 +11,7 @@ final _at = DateTime.utc(2026, 7, 1);
 
 CourseRecord _course(String id, String name) => CourseRecord(
   id: id,
-  code: 'DCC203',
+  code: 'DCC${100 + id.codeUnitAt(0)}',
   name: name,
   workload: 60,
   term: '2026-2',
@@ -250,6 +250,49 @@ void main() {
       find.textContaining('O backup tem 1 par(es) de aulas no mesmo horário'),
       findsOneWidget,
     );
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('restore-confirm')))
+          .onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('explains duplicate codes and expired terms', (tester) async {
+    final old = CourseRecord(
+      id: 'old',
+      code: 'MAT001',
+      name: 'Cálculo I',
+      workload: 60,
+      term: '2025-2',
+      createdAt: _at,
+      updatedAt: _at,
+    );
+    final clash = CourseRecord(
+      id: 'other',
+      code: repos.courses['a']!.code,
+      name: 'Algoritmos I',
+      workload: 60,
+      term: '2026-2',
+      createdAt: _at,
+      updatedAt: _at,
+    );
+    files.toOpen = UserDataExport(
+      exportedAt: DateTime.utc(2026, 11, 20, 12),
+      courses: [
+        for (final course in [old, clash])
+          ExportedCourse(
+            course: course,
+            meetings: const [],
+            sessions: const [],
+          ),
+      ],
+    ).encode();
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('settings-restore')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('restore-duplicate-codes')), findsOneWidget);
+    expect(find.byKey(const Key('restore-expired')), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(find.byKey(const Key('restore-confirm')))

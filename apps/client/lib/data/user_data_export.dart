@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 
+import 'academic_period.dart';
 import 'academic_records.dart';
 import 'academic_repositories.dart';
 import 'calendar_status.dart';
@@ -179,6 +180,8 @@ final class RestorePreview {
     required this.meetings,
     required this.sessions,
     this.conflicts = const [],
+    this.duplicateCodes = const [],
+    this.expiredCourses = 0,
   });
 
   final int newCourses;
@@ -189,6 +192,16 @@ final class RestorePreview {
 
   /// Classes kept from the account that would overlap a restored class.
   final List<RestoreConflict> conflicts;
+
+  /// Course codes that a restored discipline shares with another discipline
+  /// under a different id; the editors would reject both afterwards.
+  final List<String> duplicateCodes;
+
+  /// Disciplines of terms the app already deletes (30 days after the term
+  /// ends). They stay in the file and are not written back.
+  final int expiredCourses;
+
+  bool get blocked => conflicts.isNotEmpty || duplicateCodes.isNotEmpty;
 }
 
 /// Two classes that would happen at the same time after the restore.
@@ -211,8 +224,12 @@ final class RestoreConflict {
 }
 
 final class RestoreConflictException implements Exception {
-  const RestoreConflictException(this.conflicts);
+  const RestoreConflictException(
+    this.conflicts, {
+    this.duplicateCodes = const [],
+  });
   final List<RestoreConflict> conflicts;
+  final List<String> duplicateCodes;
 }
 
 final class UserDataPortability {
@@ -249,7 +266,42 @@ final class UserDataPortability {
     );
   }
 
-  Future<RestorePreview> preview(UserDataExport backup) async {
+  /// Courses the app would keep: expired terms are left out, because the
+  /// next reload deletes them (see `AcademicPeriodPolicy.isExpired`).
+  UserDataExport _restorable(UserDataExport backup) {
+    final policy = AcademicPeriodPolicy(now());
+    return UserDataExport(
+      exportedAt: backup.exportedAt,
+      courses: [
+        for (final item in backup.courses)
+          if (!policy.isExpired(item.course)) item,
+      ],
+    );
+  }
+
+  /// Codes shared by a restored course and another course under a
+  /// different id, among the courses that exist after the restore.
+  static List<String> _duplicateCodes(
+    UserDataExport backup,
+    Map<String, CourseRecord> existing,
+  ) {
+    final restoredIds = {for (final item in backup.courses) item.course.id};
+    final owners = <String, String>{
+      for (final course in existing.values)
+        if (!restoredIds.contains(course.id))
+          course.code.toUpperCase(): course.id,
+    };
+    final duplicates = <String>{};
+    for (final item in backup.courses) {
+      final code = item.course.code.toUpperCase();
+      final owner = owners.putIfAbsent(code, () => item.course.id);
+      if (owner != item.course.id) duplicates.add(code);
+    }
+    return duplicates.toList()..sort();
+  }
+
+  Future<RestorePreview> preview(UserDataExport file) async {
+    final backup = _restorable(file);
     final existing = {
       for (final course in await courses.listCourses()) course.id: course,
     };
@@ -276,6 +328,8 @@ final class UserDataPortability {
       meetings: backup.meetingCount,
       sessions: backup.sessionCount,
       conflicts: await _conflicts(backup, existing),
+      duplicateCodes: _duplicateCodes(backup, existing),
+      expiredCourses: file.courses.length - backup.courses.length,
     );
   }
 
@@ -346,12 +400,16 @@ final class UserDataPortability {
   /// matches are skipped and existing ones keep their creation time, so
   /// running it twice yields the same state. Records that exist only in the
   /// account are kept; a restore that would overlap them is refused.
-  Future<void> restore(UserDataExport backup) async {
+  Future<void> restore(UserDataExport file) async {
+    final backup = _restorable(file);
     final existingCourses = {
       for (final course in await courses.listCourses()) course.id: course,
     };
     final conflicts = await _conflicts(backup, existingCourses);
-    if (conflicts.isNotEmpty) throw RestoreConflictException(conflicts);
+    final duplicateCodes = _duplicateCodes(backup, existingCourses);
+    if (conflicts.isNotEmpty || duplicateCodes.isNotEmpty) {
+      throw RestoreConflictException(conflicts, duplicateCodes: duplicateCodes);
+    }
     final writeTime = now().toUtc();
     for (final item in backup.courses) {
       final courseId = item.course.id;
