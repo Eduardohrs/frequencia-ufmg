@@ -277,13 +277,19 @@ class _AbsenceDashboardPageState extends State<AbsenceDashboardPage> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_failed) {
       return _MessageState(
+        icon: Icons.cloud_off_outlined,
         title: 'Não foi possível calcular suas faltas.',
         actionLabel: 'Tentar novamente',
         onAction: _load,
       );
     }
     if (_summaries.isEmpty) {
-      return const Center(child: Text('Nenhuma disciplina cadastrada'));
+      return const _MessageState(
+        icon: Icons.menu_book_outlined,
+        title: 'Nenhuma disciplina cadastrada',
+        description:
+            'Adicione as matérias deste período na aba Início para acompanhar suas faltas.',
+      );
     }
     return SingleChildScrollView(
       key: const Key('absence-overview-list'),
@@ -496,7 +502,7 @@ class _SummaryCard extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(20, 4, 20, 20),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('Nenhuma sessão válida gerada'),
+                child: Text('Nenhuma aula contabilizada ainda'),
               ),
             )
           else
@@ -589,26 +595,51 @@ class _SessionImpactTile extends StatelessWidget {
 
 class _MessageState extends StatelessWidget {
   const _MessageState({
+    required this.icon,
     required this.title,
-    required this.actionLabel,
-    required this.onAction,
+    this.description,
+    this.actionLabel,
+    this.onAction,
   });
 
+  final IconData icon;
   final String title;
-  final String actionLabel;
-  final VoidCallback onAction;
+  final String? description;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
-  Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(title, textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        OutlinedButton(onPressed: onAction, child: Text(actionLabel)),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 30, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          if (description case final description?) ...[
+            const SizedBox(height: 6),
+            Text(
+              description,
+              textAlign: TextAlign.center,
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+          if (actionLabel case final actionLabel?) ...[
+            const SizedBox(height: 16),
+            OutlinedButton(onPressed: onAction, child: Text(actionLabel)),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 String _pendingLabel(int count) => switch (count) {
