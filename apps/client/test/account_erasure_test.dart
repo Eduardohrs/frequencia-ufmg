@@ -123,7 +123,8 @@ void main() {
         InMemorySharedPreferencesAsync.empty();
     final preferences = SharedPreferencesAsync();
     for (final key in [
-      'course_draft.v1.uid-a.session-1',
+      'course_draft.v1.dWlkLWE.c2Vzc2lvbi0x',
+      'academic_schedule.v1.dWlkLWE.Y291cnNl',
       'course_visuals.v1.uid-a',
       'material_scope.v1.uid-a.course-1',
       'course_draft.v1.uid-b.session-1',

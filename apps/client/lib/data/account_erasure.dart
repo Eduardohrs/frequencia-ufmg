@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../backend/python_backend_transport.dart';
@@ -106,16 +108,22 @@ final class AccountErasure {
 }
 
 /// Removes the preferences of [userId] only. Every per-account key carries
-/// the uid as one dot-separated segment (`course_draft.v1.<uid>.<session>`),
-/// so other accounts' drafts and caches on a shared device stay.
+/// the uid as one dot-separated segment, raw or URI-encoded
+/// (`course_visuals.v1.<uid>`) or unpadded base64url
+/// (`course_draft.v1.<base64 uid>.<session>`), so other accounts' drafts and
+/// caches on a shared device stay.
 Future<void> clearAccountPreferences(
   SharedPreferencesAsync preferences,
   String userId,
 ) async {
-  final encoded = Uri.encodeComponent(userId);
+  final forms = {
+    userId,
+    Uri.encodeComponent(userId),
+    base64Url.encode(utf8.encode(userId)).replaceAll('=', ''),
+  };
   final owned = {
     for (final key in await preferences.getKeys())
-      if (key.split('.').any((part) => part == userId || part == encoded)) key,
+      if (key.split('.').any(forms.contains)) key,
   };
   if (owned.isNotEmpty) await preferences.clear(allowList: owned);
 }
