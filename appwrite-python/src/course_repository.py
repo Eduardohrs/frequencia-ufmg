@@ -83,6 +83,8 @@ class CourseRepository:
             "materialCatalog",
             "teachingPlans",
             "activitySnapshots",
+            "gradeSnapshots",
+            "noticeSnapshots",
             "syncState",
         ):
             documents = self._firestore.list_user_documents("courses", course_id, collection)

@@ -41,6 +41,8 @@ class FakeFirestore:
             "materialCatalog": [{"name": "root/current"}],
             "teachingPlans": [{"name": "root/current"}],
             "activitySnapshots": [{"name": "root/current"}],
+            "gradeSnapshots": [{"name": "root/diario"}, {"name": "root/moodle"}],
+            "noticeSnapshots": [{"name": "root/moodle"}],
             "syncState": [
                 {"name": "root/plan"},
                 {"name": "root/activities"},
@@ -136,6 +138,9 @@ def test_repository_cascades_children_before_course_delete() -> None:
             ("courses", "course-1", "materialCatalog", "current"),
             ("courses", "course-1", "teachingPlans", "current"),
             ("courses", "course-1", "activitySnapshots", "current"),
+            ("courses", "course-1", "gradeSnapshots", "diario"),
+            ("courses", "course-1", "gradeSnapshots", "moodle"),
+            ("courses", "course-1", "noticeSnapshots", "moodle"),
             ("courses", "course-1", "syncState", "plan"),
             ("courses", "course-1", "syncState", "activities"),
             ("courses", "course-1", "syncState", "planPreference"),

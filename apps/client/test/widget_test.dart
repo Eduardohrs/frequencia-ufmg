@@ -1,3 +1,5 @@
+import 'package:frequencia_ufmg/data/account_erasure.dart';
+import 'package:frequencia_ufmg/data/document_store.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'fixtures/attendance_permission_fixture.dart';
@@ -514,6 +516,53 @@ void main() {
     expect(logger.errorContexts, ['auth_google_sign_in']);
   });
 
+  testWidgets('deletes the account from Ajustes and returns to sign-in', (
+    tester,
+  ) async {
+    final gateway = _FakeAuthGateway(
+      initialUser: AuthUser(id: '1', email: 'aluno@ufmg.br'),
+    );
+    addTearDown(gateway.close);
+    final erased = <String>[];
+    final logger = _FakeAppLogger();
+    await tester.pumpWidget(
+      app.FrequenciaUFMGApp(
+        authGateway: gateway,
+        logger: logger,
+        courseRepositoryFactory: (_) => _FakeCourseRepository(),
+        meetingRepositoryFactory: (_) => _FakeMeetingRepository(),
+        sessionRepositoryFactory: (_) => _FakeSessionRepository(),
+        accountErasureFactory: (userId) => AccountErasure(
+          userId: userId,
+          store: _ErasureStore(),
+          localCleanup: [() async => erased.add(userId)],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('profile-menu')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings-delete-account')),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.byKey(const Key('settings-delete-account')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('delete-account-confirmation')),
+      'EXCLUIR',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('delete-account-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(erased, ['1']);
+    expect(gateway.deleteCalls, 1);
+    expect(find.text('Entrar com Google'), findsOneWidget);
+    expect(logger.events, contains('account_deletion_succeeded'));
+  });
+
   testWidgets('signs out and returns to the login screen', (tester) async {
     final gateway = _FakeAuthGateway(
       initialUser: AuthUser(id: '1', email: 'aluno@ufmg.br'),
@@ -861,6 +910,15 @@ class _FakeAuthGateway implements AuthGateway {
     _controller.add(null);
   }
 
+  int deleteCalls = 0;
+
+  @override
+  Future<void> deleteAccount() async {
+    deleteCalls++;
+    _currentUser = null;
+    _controller.add(null);
+  }
+
   Future<void> close() => _controller.close();
 }
 
@@ -905,4 +963,18 @@ final class _FakeAdaptiveBackend extends _FakeOverviewBackend
     warmUpCalls++;
     if (warmUpError case final error?) throw error;
   }
+}
+
+final class _ErasureStore implements DocumentStore {
+  @override
+  Future<List<StoredDocument>> list(String collectionPath) async => const [];
+
+  @override
+  Future<void> deleteAll(Iterable<String> documentPaths) async {}
+
+  @override
+  Future<void> set(String documentPath, Map<String, Object?> data) async {}
+
+  @override
+  Future<void> update(String documentPath, Map<String, Object?> data) async {}
 }

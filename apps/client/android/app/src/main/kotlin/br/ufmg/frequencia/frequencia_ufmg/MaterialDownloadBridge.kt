@@ -16,6 +16,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.TimeUnit
@@ -251,8 +252,44 @@ class MaterialDownloadBridge(private val context: Context) {
 
     private fun dismissedKey(namespace: String) = "dismissed-$namespace"
 
+    /**
+     * Clearing an account's materials also forgets its download history:
+     * cancelled requests stay in WorkManager's database with their source URL
+     * (which carries the Moodle token) and file names in tags. WorkManager can
+     * only prune globally, so they are pruned at once when no other account on
+     * this device has download history to keep; otherwise WorkManager drops
+     * them with its own retention of finished work (about a day). The
+     * account's dismissed list is removed either way.
+     */
     private fun cancelAll(arguments: Map<*, *>) {
-        workManager.cancelAllWorkByTag(namespaceTag(requireNamespace(arguments)))
+        val namespace = requireNamespace(arguments)
+        val executor = ContextCompat.getMainExecutor(context)
+        workManager.cancelAllWorkByTag(namespaceTag(namespace)).result.addListener(
+            {
+                val finished = workManager.getWorkInfos(
+                    WorkQuery.fromStates(
+                        WorkInfo.State.SUCCEEDED,
+                        WorkInfo.State.FAILED,
+                        WorkInfo.State.CANCELLED,
+                    ),
+                )
+                finished.addListener(
+                    {
+                        val tags = runCatching { finished.get() }.getOrNull()
+                            ?.map { it.tags }
+                        if (tags != null && mayPruneAfterClearing(namespace, tags)) {
+                            workManager.pruneWork()
+                        }
+                    },
+                    executor,
+                )
+            },
+            executor,
+        )
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .remove(dismissedKey(namespace))
+            .apply()
     }
 
     private fun requireNamespace(arguments: Map<*, *>): String {
@@ -270,6 +307,15 @@ class MaterialDownloadBridge(private val context: Context) {
     companion object {
         const val CHANNEL = "br.ufmg.frequencia.frequencia_ufmg/material_downloads"
         private const val PREFERENCES = "material_downloads"
-        fun namespaceTag(namespace: String) = "moodle-materials-$namespace"
+        private const val NAMESPACE_PREFIX = "moodle-materials-"
+        fun namespaceTag(namespace: String) = "$NAMESPACE_PREFIX$namespace"
+
+        /** True when no finished work belongs to another account's downloads. */
+        fun mayPruneAfterClearing(namespace: String, finishedTags: List<Set<String>>): Boolean {
+            val own = namespaceTag(namespace)
+            return finishedTags.none { tags ->
+                tags.any { it.startsWith(NAMESPACE_PREFIX) && it != own }
+            }
+        }
     }
 }

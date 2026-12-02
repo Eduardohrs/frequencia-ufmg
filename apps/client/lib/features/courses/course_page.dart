@@ -92,6 +92,7 @@ class CoursePage extends StatefulWidget {
     this.noticeRepository,
     this.moodleInboxRepository,
     this.backupFiles,
+    this.onDeleteAccount,
     this.appUpdateChecker,
     this.scheduleReadsEnabled = true,
     this.scheduleWritesEnabled = false,
@@ -130,6 +131,12 @@ class CoursePage extends StatefulWidget {
   final CourseNoticeRepository? noticeRepository;
   final MoodleInboxRepository? moodleInboxRepository;
   final BackupFileIo? backupFiles;
+
+  /// Erases the account; the app returns to the sign-in screen afterwards.
+  /// It calls the given callback to stop device work once the server has
+  /// accepted the deletion.
+  final Future<void> Function(Future<void> Function() stopDeviceWork)?
+  onDeleteAccount;
   final AppUpdateChecker? appUpdateChecker;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
@@ -1481,6 +1488,14 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           ),
           backupFiles: widget.backupFiles,
           onRestored: () => unawaited(_load()),
+          onDeleteAccount: switch (widget.onDeleteAccount) {
+            final delete? => () async {
+              final navigator = Navigator.of(context);
+              await delete(_stopDeviceWork);
+              navigator.popUntil((route) => route.isFirst);
+            },
+            null => null,
+          },
           appUpdateChecker: widget.appUpdateChecker,
           onSignOut: () async {
             Navigator.of(context).popUntil((route) => route.isFirst);
@@ -1492,6 +1507,11 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
   }
 
   Future<void> _signOut() async {
+    await _stopDeviceWork();
+    await widget.onSignOut();
+  }
+
+  Future<void> _stopDeviceWork() async {
     _checkpointSchedulingAllowed = false;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
@@ -1512,7 +1532,6 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
         );
       }
     }
-    await widget.onSignOut();
   }
 
   Future<void> _openCheckpointPage() async {

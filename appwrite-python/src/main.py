@@ -388,6 +388,8 @@ def _dispatch(context: Any) -> Any:
         return _moodle_material_catalog(context, allowed_origin)
     if path == "/v1/ufmg/session" and method in {"GET", "POST", "DELETE"}:
         return _ufmg_session(context, allowed_origin, method)
+    if path == "/v1/account/data" and method == "DELETE":
+        return _account_data_delete(context, allowed_origin)
     if path == "/v1/ufmg/import/courses" and method == "POST":
         return _ufmg_course_import(context, allowed_origin)
     if path == "/v1/ufmg/import/schedules" and method == "POST":
@@ -938,6 +940,63 @@ def _ufmg_session(context: Any, origin: str | None, method: str) -> Any:
         upstream_expiry_known=result.get("upstream_expiry_known", False),
     )
     return _respond(context, result, origin=origin)
+
+
+def _account_data_delete(context: Any, origin: str | None) -> Any:
+    """Erase everything this backend holds for the caller (account deletion).
+
+    Firestore documents are deleted by the client under the owner rules; this
+    refuses while an academic sync job is still queued or running, then covers
+    the server-only stores: the UFMG session, the Moodle token, and the
+    registration drafts and schedule pendencies in Appwrite. Repeating the call
+    is safe: every step is a no-op once its data is gone.
+    """
+    user_id, rejected = _authentication(context, origin, "/v1/account/data/delete")
+    if rejected is not None:
+        return rejected
+    uid = cast(str, user_id)
+    # A running sync worker could recreate courses after the client erased
+    # them; deletion waits until the job ends or its lease expires.
+    try:
+        job_status = _sync_job(context, uid).read()["status"]
+    except FirestoreUnavailable:
+        _error(context, "account_data_delete_failed", stage="sync_job")
+        return _respond(context, {"error": "account_data_store_unavailable"}, 503, origin)
+    if job_status in ("queued", "running"):
+        _log(context, "account_data_delete_deferred", reason="academic_sync_running")
+        return _respond(context, {"error": "academic_sync_running"}, 409, origin)
+    try:
+        _ufmg_session_service(
+            context.req.headers, uid, _request_scoped_telemetry(context)
+        ).disconnect(uid)
+        _moodle_token_store(context.req.headers).delete(uid)
+        drafts = _draft_repository(context.req.headers)
+        draft_ids = [str(item.get("$id", "")) for item in drafts.list_drafts(user_id=uid)]
+        for draft_id in draft_ids:
+            drafts.delete_draft(draft_id, uid)
+        pendencies = _pendency_repository(context.req.headers)
+        pendency_ids = [
+            str(item.get("$id", "")) for item in pendencies.list_pendencies(user_id=uid)
+        ]
+        for pendency_id in pendency_ids:
+            pendencies.delete_pendency(pendency_id, uid)
+    except (
+        UFMGSessionStoreUnavailable,
+        MoodleTokenStoreUnavailable,
+        SecurityStoreUnavailable,
+        StorageNotProvisioned,
+        StorageUnavailable,
+        ValueError,
+    ):
+        _error(context, "account_data_delete_failed")
+        return _respond(context, {"error": "account_data_store_unavailable"}, 503, origin)
+    _log(
+        context,
+        "account_data_deleted",
+        drafts=len(draft_ids),
+        pendencies=len(pendency_ids),
+    )
+    return _respond(context, {"deleted": True}, origin=origin)
 
 
 def _ufmg_course_import(context: Any, origin: str | None) -> Any:

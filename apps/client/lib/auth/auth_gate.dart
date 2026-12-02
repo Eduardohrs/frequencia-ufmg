@@ -1,3 +1,4 @@
+import '../data/account_erasure.dart';
 import '../data/app_update.dart';
 import '../design/course_visuals.dart';
 
@@ -48,6 +49,7 @@ class AuthGate extends StatefulWidget {
     this.overviewReadsEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
+    this.accountErasureFactory,
     this.appUpdateChecker,
     super.key,
   });
@@ -80,6 +82,9 @@ class AuthGate extends StatefulWidget {
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
   final AppUpdateChecker? appUpdateChecker;
+
+  /// Builds the eraser used by "Excluir conta e dados"; null hides it.
+  final AccountErasure Function(String userId)? accountErasureFactory;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -201,6 +206,24 @@ class _AuthGateState extends State<AuthGate> {
             overviewReadsEnabled: widget.overviewReadsEnabled,
             androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
             checkpointDeliveryUpdates: widget.checkpointDeliveryUpdates,
+            onDeleteAccount: switch (widget.accountErasureFactory) {
+              final factory? => (stopDeviceWork) async {
+                await runAuditedOperation<void>(
+                  logger: widget.logger,
+                  operation: AuditedOperation.accountDeletion,
+                  action: () async {
+                    await factory(
+                      user.id,
+                    ).erase(afterBackendAccepted: stopDeviceWork);
+                    await widget.authGateway.deleteAccount();
+                  },
+                );
+                if (context.mounted) {
+                  CourseVisualHost.of(context, listen: false)?.clear();
+                }
+              },
+              null => null,
+            },
             appUpdateChecker: widget.appUpdateChecker,
             onSignOut: () async {
               final confirmed = await showDialog<bool>(

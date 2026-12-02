@@ -1,3 +1,7 @@
+import 'package:shared_preferences/shared_preferences.dart';
+import 'data/ufmg_credential_vault.dart';
+import 'data/account_erasure.dart';
+import 'data/material_file_cache_factory.dart';
 import 'package:http/http.dart' as http;
 import 'data/app_update.dart';
 import 'dart:async';
@@ -200,6 +204,22 @@ Future<void> main() async {
           : null,
       androidOfflineQueueEnabled:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      // coverage:ignore-start
+      accountErasureFactory: (userId) => AccountErasure(
+        userId: userId,
+        store: TimeoutDocumentStore(
+          FirebaseDocumentStore(FirebaseFirestore.instance),
+        ),
+        backend: backend is BackendAccountGateway
+            ? backend as BackendAccountGateway
+            : null,
+        localCleanup: [
+          ufmgCredentialVault.forget,
+          () => clearAccountPreferences(SharedPreferencesAsync(), userId),
+          () => clearAccountMaterials(createMaterialFileCache(userId)),
+        ],
+      ),
+      // coverage:ignore-end
       appUpdateChecker: appUpdateCheckerFor(
         isWeb: kIsWeb,
         platform: defaultTargetPlatform,
@@ -237,6 +257,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.overviewReadsEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
+    this.accountErasureFactory,
     this.appUpdateChecker,
     super.key,
   });
@@ -268,6 +289,9 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
   final AppUpdateChecker? appUpdateChecker;
+
+  /// Builds the eraser used by "Excluir conta e dados"; null hides it.
+  final AccountErasure Function(String userId)? accountErasureFactory;
 
   @override
   Widget build(BuildContext context) {
@@ -316,6 +340,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           overviewReadsEnabled: overviewReadsEnabled,
           androidOfflineQueueEnabled: androidOfflineQueueEnabled,
           checkpointDeliveryUpdates: checkpointDeliveryUpdates,
+          accountErasureFactory: accountErasureFactory,
           appUpdateChecker: appUpdateChecker,
         ),
       ),

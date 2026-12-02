@@ -59,7 +59,8 @@ final class _FirebasePythonBackendVerifier
         BackendDiarioPlanGateway,
         BackendSchedulePendencyGateway,
         BackendRegistrationDraftGateway,
-        BackendOverviewGateway {
+        BackendOverviewGateway,
+        BackendAccountGateway {
   _FirebasePythonBackendVerifier(Uri endpoint)
     : _transport = PythonBackendTransport(
         endpoint: endpoint,
@@ -101,6 +102,12 @@ final class _FirebasePythonBackendVerifier
   Future<PythonUFMGSessionStatus> disconnectUFMG() async {
     await (_activation ??= _activateAppCheck());
     return _transport.disconnectUFMG();
+  }
+
+  @override
+  Future<void> deleteAccountData() async {
+    await (_activation ??= _activateAppCheck());
+    return _transport.deleteAccountData();
   }
 
   @override

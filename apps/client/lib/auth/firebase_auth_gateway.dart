@@ -44,6 +44,35 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
+  Future<void> deleteAccount() async {
+    final user = _firebaseAuth.currentUser;
+    if (user == null) return;
+    try {
+      await user.delete();
+    } on FirebaseAuthException catch (error) {
+      if (error.code != 'requires-recent-login') rethrow;
+      if (kIsWeb) {
+        await user.reauthenticateWithPopup(GoogleAuthProvider());
+      } else {
+        await _ensureGoogleInitialized();
+        final account = await _googleSignIn.authenticate();
+        final idToken = account.authentication.idToken;
+        if (idToken == null) {
+          throw StateError('O Google não retornou um token de autenticação.');
+        }
+        await user.reauthenticateWithCredential(
+          GoogleAuthProvider.credential(idToken: idToken),
+        );
+      }
+      await user.delete();
+    }
+    if (!kIsWeb) {
+      await _ensureGoogleInitialized();
+      await _googleSignIn.signOut();
+    }
+  }
+
+  @override
   Future<void> signOut() async {
     await _firebaseAuth.signOut();
     if (!kIsWeb) {
