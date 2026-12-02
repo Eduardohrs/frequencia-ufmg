@@ -2139,9 +2139,12 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                         padding: const EdgeInsets.only(left: 56, top: 2),
                         child: Text(
                           '+ ${countLabel(_pastPendingCount - 1, 'aula anterior pendente', 'aulas anteriores pendentes')}',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
                         ),
                       ),
                   ],
