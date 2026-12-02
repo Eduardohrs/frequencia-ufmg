@@ -843,7 +843,16 @@ def test_every_request_is_logged_with_path_and_timing_but_no_secret_values() -> 
     assert {r["path"] for r in requests} == {LIST_PATH, DETAIL_PATH}
     assert {r["outcome"] for r in requests} == {"succeeded"}
     assert all(r["consumer"] == "siga_study_plan" and r["duration_ms"] >= 0 for r in requests)
-    assert "ltpa-secret" not in repr(events) and "77" not in repr(events)
+    # Secret values must never be logged. Inspect only the string-valued fields so
+    # the check cannot collide with numeric telemetry (a duration_ms of 0.077 would
+    # otherwise make "77" appear to leak).
+    logged = repr(
+        [
+            (event, {key: value for key, value in fields.items() if isinstance(value, str)})
+            for event, fields in events
+        ]
+    )
+    assert "ltpa-secret" not in logged and REGISTRO not in logged
 
 
 def test_a_failed_request_is_logged_with_its_reason() -> None:
