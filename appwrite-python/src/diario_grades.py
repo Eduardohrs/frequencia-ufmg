@@ -10,7 +10,7 @@ Two GET requests on one LTPA session (both on host ``sistemas.ufmg.br``):
    that sets the ``JSESSIONID`` cookie and 303-redirects onward (followed).
 2. ``GET /diario/jaxrs/diariomobile/{registro}/notaFrequencia`` -- the
    per-assessment grades for one student registration, returned as ISO-8859-1
-   (latin-1) encoded JSON.
+   (UTF-8) encoded JSON.
 
 The API is GET only and :class:`_Http` sends nothing else.  The response is
 parsed defensively: a malformed course is skipped, while a malformed whole
@@ -208,8 +208,15 @@ class DiarioGradesClient:
 
 
 def _decode(raw: bytes) -> object:
+    # The Diário/academicopos JAX-RS API serves UTF-8 (unlike the latin-1
+    # siga-ws REST services), so accented names like "Avaliação" must be read
+    # as UTF-8; latin-1 is a lenient fallback that never raises on byte values.
     try:
-        return json.loads(raw.decode("iso-8859-1"))
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("iso-8859-1")  # lenient fallback; maps every byte
+    try:
+        return json.loads(text)
     except json.JSONDecodeError:
         raise InvalidDiarioResponse("undecodable_response") from None
 
