@@ -1,3 +1,5 @@
+import 'package:http/http.dart' as http;
+import 'data/app_update.dart';
 import 'dart:async';
 
 import 'features/navigation/product_navigation.dart';
@@ -198,6 +200,18 @@ Future<void> main() async {
           : null,
       androidOfflineQueueEnabled:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      // The web build is always current; only the APK can fall behind.
+      // coverage:ignore-start
+      appUpdateChecker:
+          !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              appReleaseVersion.isNotEmpty
+          ? AppUpdateChecker(
+              client: http.Client(),
+              currentVersion: appReleaseVersion,
+            )
+          : null,
+      // coverage:ignore-end
     ),
   );
   await logger.logEvent('app_started');
@@ -229,6 +243,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.overviewReadsEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -258,6 +273,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final bool overviewReadsEnabled;
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
+  final AppUpdateChecker? appUpdateChecker;
 
   @override
   Widget build(BuildContext context) {
@@ -306,6 +322,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           overviewReadsEnabled: overviewReadsEnabled,
           androidOfflineQueueEnabled: androidOfflineQueueEnabled,
           checkpointDeliveryUpdates: checkpointDeliveryUpdates,
+          appUpdateChecker: appUpdateChecker,
         ),
       ),
     );
