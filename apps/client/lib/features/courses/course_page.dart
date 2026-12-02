@@ -2126,18 +2126,27 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                         code: _nextPastPending!.course.code,
                         size: 44,
                       ),
-                      title: Text(
-                        _pastPendingCount == 1
-                            ? '1 aula anterior está sem frequência'
-                            : '$_pastPendingCount aulas anteriores estão sem frequência',
-                      ),
+                      title: Text(_nextPastPending!.course.displayName),
                       subtitle: Text(
-                        'Mais recente: ${_nextPastPending!.course.displayName} • '
-                        '${_shortDate(_nextPastPending!.session.startsAt)}',
+                        'Aula de ${_shortDate(_nextPastPending!.session.startsAt)} '
+                        'ainda sem frequência',
                       ),
                       trailing: const Icon(Icons.arrow_forward_rounded),
                       onTap: _openPendingAttendance,
                     ),
+                    if (_pastPendingCount > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 56, top: 2),
+                        child: Text(
+                          '+ ${countLabel(_pastPendingCount - 1, 'aula anterior pendente', 'aulas anteriores pendentes')}',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
                   ],
                 ),
               ),
