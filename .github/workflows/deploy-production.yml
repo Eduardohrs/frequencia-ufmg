@@ -112,7 +112,8 @@ jobs:
           flutter build apk --release \
             --build-name "$build_name" \
             --build-number "$ANDROID_VERSION_CODE" \
-            "${common_defines[@]}"
+            "${common_defines[@]}" \
+            --dart-define="APP_VERSION=$build_name"
 
       - name: Verify Android signing certificate
         working-directory: apps/client

@@ -1,6 +1,8 @@
 import '../../data/user_data_export.dart';
 import 'backup_file_io.dart';
 import 'data_portability_section.dart';
+import '../../data/app_update.dart';
+import 'app_update_tile.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -217,6 +219,7 @@ class AppSettingsPage extends StatelessWidget {
     this.portability,
     this.backupFiles,
     this.onRestored,
+    this.appUpdateChecker,
     super.key,
   });
 
@@ -234,6 +237,7 @@ class AppSettingsPage extends StatelessWidget {
   final UserDataPortability? portability;
   final BackupFileIo? backupFiles;
   final VoidCallback? onRestored;
+  final AppUpdateChecker? appUpdateChecker;
 
   Future<void> _openUfmgMail(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -265,6 +269,11 @@ class AppSettingsPage extends StatelessWidget {
             ),
             Text(user.email),
             const SizedBox(height: 24),
+            if (appUpdateChecker case final checker?)
+              AppUpdateTile(
+                checker: checker,
+                openUri: openExternalUri ?? _openExternal,
+              ),
             if (attendance case final c?)
               ListenableBuilder(
                 listenable: c,
