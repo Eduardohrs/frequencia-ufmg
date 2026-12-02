@@ -101,16 +101,19 @@ final class CourseAbsenceSummary {
   bool get minimumAttendanceGuaranteed =>
       eligibleLessons > 0 && presentLessons >= (eligibleLessons * .75).ceil();
 
+  /// How many more classes the student can still miss, worded as an
+  /// allowance ("Pode faltar mais 4 encontros") so it can't be mistaken for
+  /// the number of classes left in the semester.
   String get remainingMeetingsLabel {
     if (!course.tracksAttendance) return 'Não se aplica';
-    if (sessions.isEmpty) return '0 encontros restantes';
+    if (sessions.isEmpty) return _noMoreMeetings;
     final counted = _countedSessions;
     final lessonCounts = counted.map((item) => item.lessonCount.value).toSet();
     final callCounts = counted.map((item) => item.callCount.value).toSet();
     if (lessonCounts.length != 1 || callCounts.length != 1) {
       return remainingAbsences == 1
-          ? '1 aula de 50 min restante'
-          : '$remainingAbsences aulas de 50 min restantes';
+          ? 'Pode faltar mais 1 aula de 50 min'
+          : 'Pode faltar mais $remainingAbsences aulas de 50 min';
     }
     final raw = remainingAbsences / lessonCounts.single;
     final usable = callCounts.single == 1
@@ -119,8 +122,11 @@ final class CourseAbsenceSummary {
     final value = usable == usable.truncateToDouble()
         ? usable.toInt().toString()
         : usable.toStringAsFixed(1).replaceFirst('.', ',');
-    return '$value ${usable == 1 ? 'encontro restante' : 'encontros restantes'}';
+    if (usable == 0) return _noMoreMeetings;
+    return 'Pode faltar mais $value ${usable == 1 ? 'encontro' : 'encontros'}';
   }
+
+  static const _noMoreMeetings = 'Não pode faltar mais nenhum encontro';
 }
 
 bool _countsAcademically(SessionRecord session) =>
@@ -585,7 +591,7 @@ class _SessionImpactTile extends StatelessWidget {
         session.calendarStatus == SessionCalendarStatus.noCall
             ? 'Aula realizada sem chamada • 0 faltas'
             : absences == null
-            ? 'Uma ausência consumiria ${_absenceLabel(session.lessonCount.value)}'
+            ? 'Faltar nesta aula conta ${_absenceLabel(session.lessonCount.value)}'
             : '${_registeredLabel(absences)} • máximo de '
                   '${_absenceLabel(session.lessonCount.value)} nesta sessão',
       ),

@@ -134,7 +134,10 @@ void main() {
     expect(summary.pendingSessions, 1);
     expect(summary.presentLessons, 4);
     expect(summary.unresolvedLessons, 4);
-    expect(summary.remainingMeetingsLabel, '0 encontros restantes');
+    expect(
+      summary.remainingMeetingsLabel,
+      'Não pode faltar mais nenhum encontro',
+    );
   });
 
   test('never reports a negative remaining allowance', () {
@@ -181,9 +184,9 @@ void main() {
       location: location,
     );
 
-    expect(oneCall.remainingMeetingsLabel, '2 encontros restantes');
-    expect(twoCalls.remainingMeetingsLabel, '2,5 encontros restantes');
-    expect(mixed.remainingMeetingsLabel, '1 aula de 50 min restante');
+    expect(oneCall.remainingMeetingsLabel, 'Pode faltar mais 2 encontros');
+    expect(twoCalls.remainingMeetingsLabel, 'Pode faltar mais 2,5 encontros');
+    expect(mixed.remainingMeetingsLabel, 'Pode faltar mais 1 aula de 50 min');
   });
 
   test('ignores makeup sessions when computing the absence budget', () {
@@ -211,7 +214,10 @@ void main() {
     );
     expect(summary.eligibleLessons, 12);
     expect(summary.consumedAbsences, 0);
-    expect(summary.remainingMeetingsLabel, '3 aulas de 50 min restantes');
+    expect(
+      summary.remainingMeetingsLabel,
+      'Pode faltar mais 3 aulas de 50 min',
+    );
   });
 
   test('detects when the minimum attendance is already guaranteed', () {
@@ -283,7 +289,7 @@ void main() {
     expect(find.byKey(const Key('absence-course-mark-poo')), findsOneWidget);
     // Makeup sessions do not count toward attendance, so DCC203 has ten
     // uniform two-lesson meetings (limit 2) and calculus has one lesson.
-    expect(find.text('0 encontros restantes'), findsNWidgets(2));
+    expect(find.text('Não pode faltar mais nenhum encontro'), findsNWidgets(2));
     expect(
       find.text('2 de 2 faltas usadas • 2 sessões anteriores pendentes'),
       findsOneWidget,
@@ -308,7 +314,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('27/09/2026 • Sem registro'), findsOneWidget);
-    expect(find.text('Uma ausência consumiria 2 faltas'), findsNWidgets(3));
+    expect(find.text('Faltar nesta aula conta 2 faltas'), findsNWidgets(3));
     expect(find.text('30/09/2026 • Chegou atrasado'), findsNothing);
     expect(
       find.text('1 falta registrada • máximo de 4 faltas nesta sessão'),
@@ -414,7 +420,7 @@ void main() {
     repository.error = null;
     await tester.tap(find.text('Tentar novamente'));
     await tester.pumpAndSettle();
-    expect(find.text('0 encontros restantes'), findsOneWidget);
+    expect(find.text('Não pode faltar mais nenhum encontro'), findsOneWidget);
   });
 
   testWidgets('shows the empty state without courses', (tester) async {
@@ -451,7 +457,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('0 encontros restantes'), findsOneWidget);
+    expect(find.text('Não pode faltar mais nenhum encontro'), findsOneWidget);
     expect(repository.listCalls, 0);
   });
 
