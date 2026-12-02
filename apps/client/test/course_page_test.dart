@@ -2883,7 +2883,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('1 aula anterior está sem frequência'), findsOneWidget);
+    expect(find.text('Frequência pendente'), findsOneWidget);
     expect(overview.loadCalls, 1);
     expect(courseRepository.listCalls, 0);
     expect(sessionRepository.listedCourseIds, isEmpty);
@@ -4022,8 +4022,11 @@ void main() {
       find.byKey(const Key('past-attendance-pending-alert')),
       findsOneWidget,
     );
-    expect(find.text('1 aula anterior está sem frequência'), findsOneWidget);
-    expect(find.text('Mais recente: POO • 26/09/2026'), findsOneWidget);
+    expect(find.text('Frequência pendente'), findsOneWidget);
+    expect(
+      find.text('Aula de 26/09/2026 ainda sem frequência'),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('past-attendance-pending-alert')));
     await tester.pumpAndSettle();
     expect(find.text('Frequência • POO'), findsOneWidget);
@@ -4071,10 +4074,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.text('2 aulas anteriores estão sem frequência'),
-      findsOneWidget,
-    );
+    expect(find.text('+ 1 aula anterior pendente'), findsOneWidget);
 
     final logger = _RecordingAppLogger();
     await tester.pumpWidget(
