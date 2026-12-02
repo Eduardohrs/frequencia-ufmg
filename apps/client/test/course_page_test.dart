@@ -3899,6 +3899,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // Stale dates on Início offer an inline retry instead of a dead-end
+    // "try reloading" line, and don't also claim nothing is upcoming.
+    expect(find.text('Nenhuma avaliação ou entrega próxima.'), findsNothing);
+    final loadsBeforeRetry = overview.loadCalls;
+    await tester.ensureVisible(find.byKey(const Key('upcoming-dates-retry')));
+    await tester.tap(find.byKey(const Key('upcoming-dates-retry')));
+    await tester.pumpAndSettle();
+    expect(overview.loadCalls, greaterThan(loadsBeforeRetry));
     await tester.tap(find.byKey(const Key('pending-center-open')));
     await tester.pumpAndSettle();
     expect(
@@ -5256,7 +5264,7 @@ void main() {
       expect(find.text('Notas no Moodle'), findsNothing);
       expect(find.text('Parcial no Moodle: 8,50'), findsOneWidget);
       expect(find.byKey(const Key('course-hub-grade-siga')), findsNothing);
-      expect(find.text('Moodle · atualizada em 21/09 11:13'), findsOneWidget);
+      expect(find.text('Moodle · atualizado em 21/09 11:13'), findsOneWidget);
       expect(
         find.byKey(const Key('course-hub-grade-items-captured')),
         findsNothing,
@@ -5468,7 +5476,7 @@ void main() {
       expect(find.text('Lista 1'), findsOneWidget);
       expect(find.text('2 atividades ainda sem nota'), findsOneWidget);
       expect(find.text('Lista 2'), findsNothing);
-      expect(find.text('Moodle · atualizada em 21/09 11:13'), findsOneWidget);
+      expect(find.text('Moodle · atualizado em 21/09 11:13'), findsOneWidget);
     });
 
     testWidgets('SIGA status without a grade keeps the Moodle partial', (

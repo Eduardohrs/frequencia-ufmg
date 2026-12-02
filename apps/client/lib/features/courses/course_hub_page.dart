@@ -1294,7 +1294,7 @@ class _CourseHubPageState extends State<CourseHubPage> {
             ),
           if (grades != null)
             Text(
-              'Moodle · atualizada em ${_stamp(grades.capturedAt)}',
+              'Moodle · atualizado em ${_stamp(grades.capturedAt)}',
               key: const Key('course-hub-grades-captured'),
               style: muted,
             ),

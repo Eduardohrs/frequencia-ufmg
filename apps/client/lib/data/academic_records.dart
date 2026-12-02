@@ -50,7 +50,10 @@ String prettyCourseName(String raw) {
   final roman = RegExp(r'^(I{1,3}|IV|VI{0,3}|IX|X{1,3})$');
   final letterRun = RegExp(r'\p{L}+', unicode: true);
 
-  final tokens = trimmed.split(RegExp(r'\s+'));
+  // UFMG sometimes drops the space after a comma ("OSCILAÇÕES,ONDAS").
+  final tokens = trimmed
+      .replaceAll(RegExp(r',(?=\p{L})', unicode: true), ', ')
+      .split(RegExp(r'\s+'));
   final out = <String>[];
   for (var i = 0; i < tokens.length; i++) {
     final token = tokens[i];

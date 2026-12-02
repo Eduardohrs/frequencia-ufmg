@@ -38,6 +38,10 @@ void main() {
         prettyCourseName('ORGANIZAÇÃO INDUSTRIAL PARA ENGENHARIA'),
         'Organização Industrial para Engenharia',
       );
+      expect(
+        prettyCourseName('FUNDAMENTOS DE OSCILAÇÕES,ONDAS E ÓPTICA'),
+        'Fundamentos de Oscilações, Ondas e Óptica',
+      );
     });
 
     test('leaves already-cased names, short acronyms and codes untouched', () {

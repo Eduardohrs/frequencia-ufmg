@@ -2171,6 +2171,8 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                 now: widget.now(),
                 onOpenCalendar: _openGeneralCalendar,
                 onOpenEntry: _openUpcomingEntry,
+                onRetry: () =>
+                    unawaited(_load(reconcileTrigger: 'upcoming_dates_retry')),
               );
               if (constraints.maxWidth < 900) {
                 final datesFirst = _courses.any(
@@ -2246,7 +2248,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
                 textInputAction: TextInputAction.search,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
-                  hintText: 'Buscar por código, nome ou apelido',
+                  hintText: 'Buscar disciplina',
                   isDense: true,
                 ),
                 onChanged: (value) => setState(() => _courseQuery = value),
@@ -2314,6 +2316,7 @@ class _UpcomingDates extends StatelessWidget {
     required this.now,
     required this.onOpenCalendar,
     required this.onOpenEntry,
+    required this.onRetry,
   });
 
   final List<CourseRecord> courses;
@@ -2323,6 +2326,7 @@ class _UpcomingDates extends StatelessWidget {
   final DateTime now;
   final VoidCallback onOpenCalendar;
   final void Function(CourseRecord, AgendaEntry) onOpenEntry;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -2355,10 +2359,26 @@ class _UpcomingDates extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         if (unavailableDateCourses.isNotEmpty)
-          const Text(
-            'Algumas datas não puderam ser atualizadas. Tente recarregar.',
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(
+                'Algumas datas não puderam ser atualizadas.',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              TextButton(
+                key: const Key('upcoming-dates-retry'),
+                onPressed: onRetry,
+                child: const Text('Tentar novamente'),
+              ),
+            ],
           ),
-        if (entries.isEmpty)
+        // With stale sources an empty list is not "nothing upcoming": only
+        // claim there is nothing when every course's dates are current.
+        if (entries.isEmpty && unavailableDateCourses.isEmpty)
           Text(
             'Nenhuma avaliação ou entrega próxima.',
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(

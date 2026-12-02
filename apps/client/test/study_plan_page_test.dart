@@ -51,13 +51,13 @@ void main() {
     );
     expect(find.text('Carga horária total: 360–420 h'), findsOneWidget);
     // The current term is open; past terms start collapsed.
-    expect(find.text('DCC002 · ALGORITMOS I'), findsOneWidget);
-    expect(find.text('DCC001 · ALGORITMOS I'), findsNothing);
+    expect(find.text('DCC002 · Algoritmos I'), findsOneWidget);
+    expect(find.text('DCC001 · Algoritmos I'), findsNothing);
     expect(find.text('Não cursada'), findsOneWidget);
 
     await tester.tap(find.text('2025/1'));
     await tester.pumpAndSettle();
-    expect(find.text('DCC001 · ALGORITMOS I'), findsOneWidget);
+    expect(find.text('DCC001 · Algoritmos I'), findsOneWidget);
     expect(
       find.text('60 h · Obrigatórias / Núcleo Específico'),
       findsOneWidget,
