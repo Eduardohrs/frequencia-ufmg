@@ -1158,7 +1158,7 @@ void main() {
     await tester.pumpAndSettle();
     await _chooseScheduleAction(tester, 'Ver calendário');
     await tester.pumpAndSettle();
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
     await openCalendarFilters(tester);
     expect(
       tester

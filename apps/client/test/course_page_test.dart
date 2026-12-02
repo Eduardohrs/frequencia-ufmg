@@ -2590,7 +2590,7 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('course-hub-open-calendar')));
     await tester.pumpAndSettle();
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
     expect(find.text('POO'), findsWidgets);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -2673,7 +2673,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('nav-general-calendar')));
     await tester.pumpAndSettle();
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
   });
 
   testWidgets('shows the compact pending action and segmented absence bar', (
@@ -2900,7 +2900,7 @@ void main() {
     await tester.tap(find.byKey(const Key('nav-general-calendar')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
     expect(sessionRepository.listedCourseIds, isEmpty);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -3006,7 +3006,7 @@ void main() {
     expect(find.text('Ignorada'), findsNothing);
     await tester.tap(find.text('Ver calendário'));
     await tester.pumpAndSettle();
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
   });
 
   testWidgets('warns when disciplines come from the saved offline copy', (
@@ -4596,7 +4596,7 @@ void main() {
         await tester.ensureVisible(find.byKey(const Key('ufmg-open-calendar')));
         await tester.tap(find.byKey(const Key('ufmg-open-calendar')));
         await tester.pumpAndSettle();
-        expect(find.text('Agenda'), findsOneWidget);
+        expect(find.widgetWithText(AppBar, 'Calendário'), findsOneWidget);
       },
     );
   }
