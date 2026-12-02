@@ -122,7 +122,7 @@ void main() {
             findsOneWidget,
           );
         }
-        expect(find.text('Agenda'), findsOneWidget);
+        expect(find.text('Calendário'), findsOneWidget);
       },
     );
   }
@@ -145,7 +145,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Esta data não está mais disponível.'), findsOneWidget);
-    expect(find.text('Agenda'), findsOneWidget);
+    expect(find.text('Calendário'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   testWidgets(

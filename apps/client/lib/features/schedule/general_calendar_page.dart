@@ -600,7 +600,7 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Agenda'),
+      title: const Text('Calendário'),
       actions: [
         if (MediaQuery.sizeOf(context).width < 360 ||
             MediaQuery.textScalerOf(context).scale(14) > 20)
