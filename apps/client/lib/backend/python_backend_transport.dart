@@ -22,6 +22,9 @@ enum PythonBackendError {
   rateLimited,
   replayed,
   scheduleConflict,
+
+  /// An academic sync job is still queued or running on the server.
+  syncRunning,
   timeout,
   unauthorized,
   ufmgCredentialsInvalid,
@@ -3936,6 +3939,9 @@ final class PythonBackendTransport
         (error == 'activity_snapshot_missing' ||
             error == 'course_moodle_not_linked')) {
       return const PythonBackendException(PythonBackendError.notSynced);
+    }
+    if (status == 409 && error == 'academic_sync_running') {
+      return const PythonBackendException(PythonBackendError.syncRunning);
     }
     if (status == 409 && error == 'schedule_overlap') {
       return const PythonBackendException(PythonBackendError.scheduleConflict);

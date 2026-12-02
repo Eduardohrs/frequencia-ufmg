@@ -4898,6 +4898,7 @@ def test_account_data_delete_erases_every_server_store(
             return True
 
     monkeypatch.setattr(function, "_authentication", authenticate)
+    monkeypatch.setattr(function, "_sync_job", lambda *_args: _AccountJob("succeeded"))
     monkeypatch.setattr(function, "_ufmg_session_service", lambda *_args: Sessions())
     monkeypatch.setattr(function, "_moodle_token_store", lambda *_args: Tokens())
     monkeypatch.setattr(function, "_draft_repository", lambda *_args: Drafts())
@@ -4938,7 +4939,48 @@ def test_account_data_delete_reports_unavailable_stores(
         raise error
 
     monkeypatch.setattr(function, "_authentication", lambda *_args: ("firebase-user", None))
+    monkeypatch.setattr(function, "_sync_job", lambda *_args: _AccountJob("missing"))
     monkeypatch.setattr(function, "_ufmg_session_service", fail)
+
+    result = function.main(FakeContext(FakeRequest("DELETE", "/v1/account/data")))
+
+    assert result["status"] == 503
+    assert result["body"] == {"error": "account_data_store_unavailable"}
+
+
+class _AccountJob:
+    def __init__(self, status: str | None) -> None:
+        self.status = status
+
+    def read(self) -> dict[str, Any]:
+        if self.status is None:
+            raise FirestoreUnavailable("down")
+        return {"status": self.status}
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_account_data_delete_waits_for_a_running_sync(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    def untouched(*_args: Any) -> Any:
+        raise AssertionError("nothing may be erased while a sync runs")
+
+    monkeypatch.setattr(function, "_authentication", lambda *_args: ("firebase-user", None))
+    monkeypatch.setattr(function, "_sync_job", lambda *_args: _AccountJob(status))
+    monkeypatch.setattr(function, "_ufmg_session_service", untouched)
+
+    context = FakeContext(FakeRequest("DELETE", "/v1/account/data"))
+    result = function.main(context)
+
+    assert result["status"] == 409
+    assert result["body"] == {"error": "academic_sync_running"}
+    events = [json.loads(item) for item in context.logs]
+    assert any(item["event"] == "account_data_delete_deferred" for item in events)
+
+
+def test_account_data_delete_needs_the_sync_job_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(function, "_authentication", lambda *_args: ("firebase-user", None))
+    monkeypatch.setattr(function, "_sync_job", lambda *_args: _AccountJob(None))
 
     result = function.main(FakeContext(FakeRequest("DELETE", "/v1/account/data")))
 

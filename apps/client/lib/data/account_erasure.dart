@@ -1,6 +1,9 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../backend/python_backend_transport.dart';
 import 'document_store.dart';
 import 'firestore_schema.dart';
+import 'material_file_cache.dart';
 
 /// Removes every document the app stores under `users/{uid}` plus the
 /// server-only data, in an order that can be retried after a failure.
@@ -99,5 +102,29 @@ final class AccountErasure {
       }
     }
     if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
+  }
+}
+
+/// Removes the preferences of [userId] only. Every per-account key carries
+/// the uid as one dot-separated segment (`course_draft.v1.<uid>.<session>`),
+/// so other accounts' drafts and caches on a shared device stay.
+Future<void> clearAccountPreferences(
+  SharedPreferencesAsync preferences,
+  String userId,
+) async {
+  final encoded = Uri.encodeComponent(userId);
+  final owned = {
+    for (final key in await preferences.getKeys())
+      if (key.split('.').any((part) => part == userId || part == encoded)) key,
+  };
+  if (owned.isNotEmpty) await preferences.clear(allowList: owned);
+}
+
+/// Cancels downloads and deletes the account's saved Moodle materials.
+Future<void> clearAccountMaterials(MaterialFileCache cache) async {
+  try {
+    await cache.clear();
+  } finally {
+    cache.dispose();
   }
 }

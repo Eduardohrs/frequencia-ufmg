@@ -946,7 +946,8 @@ def _account_data_delete(context: Any, origin: str | None) -> Any:
     """Erase everything this backend holds for the caller (account deletion).
 
     Firestore documents are deleted by the client under the owner rules; this
-    covers the server-only stores: the UFMG session, the Moodle token, and the
+    refuses while an academic sync job is still queued or running, then covers
+    the server-only stores: the UFMG session, the Moodle token, and the
     registration drafts and schedule pendencies in Appwrite. Repeating the call
     is safe: every step is a no-op once its data is gone.
     """
@@ -954,6 +955,16 @@ def _account_data_delete(context: Any, origin: str | None) -> Any:
     if rejected is not None:
         return rejected
     uid = cast(str, user_id)
+    # A running sync worker could recreate courses after the client erased
+    # them; deletion waits until the job ends or its lease expires.
+    try:
+        job_status = _sync_job(context, uid).read()["status"]
+    except FirestoreUnavailable:
+        _error(context, "account_data_delete_failed", stage="sync_job")
+        return _respond(context, {"error": "account_data_store_unavailable"}, 503, origin)
+    if job_status in ("queued", "running"):
+        _log(context, "account_data_delete_deferred", reason="academic_sync_running")
+        return _respond(context, {"error": "academic_sync_running"}, 409, origin)
     try:
         _ufmg_session_service(
             context.req.headers, uid, _request_scoped_telemetry(context)

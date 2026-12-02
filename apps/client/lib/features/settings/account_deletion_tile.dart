@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../backend/python_backend_transport.dart';
+
 /// "Excluir conta e dados": irreversible, so it asks the person to type a
 /// word before anything is erased.
 class AccountDeletionTile extends StatelessWidget {
@@ -38,13 +40,19 @@ class AccountDeletionTile extends StatelessWidget {
     );
     try {
       await onDelete();
-    } catch (_) {
+    } catch (error) {
       if (navigator.mounted) navigator.pop();
+      final syncRunning =
+          error is PythonBackendException &&
+          error.code == PythonBackendError.syncRunning;
       messenger.showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Não foi possível concluir a exclusão. Tente de novo: o que já '
-            'foi apagado não volta, e o restante será apagado.',
+            syncRunning
+                ? 'Uma sincronização com a UFMG ainda está em andamento. '
+                      'Espere alguns minutos e tente de novo; nada foi apagado.'
+                : 'Não foi possível concluir a exclusão. Tente de novo: o '
+                      'que já foi apagado não volta, e o restante será apagado.',
           ),
         ),
       );

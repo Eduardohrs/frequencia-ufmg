@@ -2,6 +2,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/account_erasure.dart';
 import 'package:frequencia_ufmg/data/document_store.dart';
+import 'package:frequencia_ufmg/data/material_file_cache.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 final class _Store implements DocumentStore {
   _Store(this.collections);
@@ -113,4 +117,73 @@ void main() {
     );
     expect(ran, ['a', 'b']);
   });
+
+  test('local cleanup keeps other accounts on the device', () async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    final preferences = SharedPreferencesAsync();
+    for (final key in [
+      'course_draft.v1.uid-a.session-1',
+      'course_visuals.v1.uid-a',
+      'material_scope.v1.uid-a.course-1',
+      'course_draft.v1.uid-b.session-1',
+      'course_visuals.v1.uid-ab',
+      'attendance.campus.v1',
+    ]) {
+      await preferences.setString(key, 'x');
+    }
+
+    await clearAccountPreferences(preferences, 'uid-a');
+    expect(await preferences.getKeys(), {
+      'course_draft.v1.uid-b.session-1',
+      'course_visuals.v1.uid-ab',
+      'attendance.campus.v1',
+    });
+    // Nothing of that account left: a second run is a no-op.
+    await clearAccountPreferences(preferences, 'uid-a');
+    expect(await preferences.getKeys(), hasLength(3));
+  });
+
+  test('material cleanup always releases the cache', () async {
+    final cache = _Materials();
+    await clearAccountMaterials(cache);
+    expect((cache.cleared, cache.disposed), (true, true));
+
+    final failing = _Materials(fail: true);
+    await expectLater(clearAccountMaterials(failing), throwsStateError);
+    expect(failing.disposed, isTrue);
+  });
+}
+
+final class _Materials implements MaterialFileCache {
+  _Materials({this.fail = false});
+
+  final bool fail;
+  bool cleared = false;
+  bool disposed = false;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Future<void> clear() async {
+    if (fail) throw StateError('disk');
+    cleared = true;
+  }
+
+  @override
+  void dispose() => disposed = true;
+
+  @override
+  Future<List<CachedMaterialFile>> list() => throw UnimplementedError();
+
+  @override
+  Future<CachedMaterialFile> save(MaterialDownload download) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> open(String id) => throw UnimplementedError();
+
+  @override
+  Future<void> remove(String id) => throw UnimplementedError();
 }

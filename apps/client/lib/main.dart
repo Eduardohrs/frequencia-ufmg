@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'data/ufmg_credential_vault.dart';
 import 'data/account_erasure.dart';
+import 'data/material_file_cache_factory.dart';
 import 'dart:async';
 
 import 'features/navigation/product_navigation.dart';
@@ -212,7 +213,8 @@ Future<void> main() async {
             : null,
         localCleanup: [
           ufmgCredentialVault.forget,
-          SharedPreferencesAsync().clear,
+          () => clearAccountPreferences(SharedPreferencesAsync(), userId),
+          () => clearAccountMaterials(createMaterialFileCache(userId)),
         ],
       ),
       // coverage:ignore-end

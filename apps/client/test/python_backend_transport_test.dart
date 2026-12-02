@@ -46,6 +46,27 @@ void main() {
     }
   });
 
+  test('account deletion waits for a running sync', () async {
+    final transport = PythonBackendTransport(
+      endpoint: Uri.parse('https://backend.example'),
+      tokens: _Tokens(),
+      client: MockClient(
+        (_) async =>
+            http.Response(jsonEncode({'error': 'academic_sync_running'}), 409),
+      ),
+    );
+    await expectLater(
+      transport.deleteAccountData(),
+      throwsA(
+        isA<PythonBackendException>().having(
+          (error) => error.code,
+          'code',
+          PythonBackendError.syncRunning,
+        ),
+      ),
+    );
+  });
+
   test('reused snapshot counts are visible and bounded', () {
     final value = {
       'updated': 0,
