@@ -8,6 +8,65 @@ void main() {
   final createdAt = DateTime.utc(2026, 7, 1);
   final updatedAt = DateTime.utc(2026, 7, 2);
 
+  CourseRecord courseNamed(String name, {String? nickname}) => CourseRecord(
+    id: 'id',
+    code: 'DCC000',
+    name: name,
+    nickname: nickname,
+    workload: 60,
+    term: '2026-2',
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  );
+
+  group('prettyCourseName', () {
+    test('calms shouting UFMG names to title case', () {
+      expect(
+        prettyCourseName('ANALISE DE CIRCUITOS ELETRICOS II'),
+        'Analise de Circuitos Eletricos II',
+      );
+      expect(
+        prettyCourseName('ANÁLISE, PROJ. E PROGRAM. ORIENTADOS A OBJETOS'),
+        'Análise, Proj. e Program. Orientados a Objetos',
+      );
+      expect(prettyCourseName('CIÊNCIAS DO AMBIENTE'), 'Ciências do Ambiente');
+      expect(
+        prettyCourseName('LABORATORIO DE CIRCUITOS ELETRICOS I'),
+        'Laboratorio de Circuitos Eletricos I',
+      );
+      expect(
+        prettyCourseName('ORGANIZAÇÃO INDUSTRIAL PARA ENGENHARIA'),
+        'Organização Industrial para Engenharia',
+      );
+    });
+
+    test('leaves already-cased names, short acronyms and codes untouched', () {
+      expect(
+        prettyCourseName('Programação Orientada a Objetos'),
+        'Programação Orientada a Objetos',
+      );
+      expect(prettyCourseName('POO'), 'POO');
+      expect(prettyCourseName('HHH008'), 'HHH008');
+      expect(prettyCourseName('2025019259'), '2025019259');
+      expect(prettyCourseName('a'), 'a');
+      expect(prettyCourseName('  '), '  ');
+    });
+
+    test('displayName calms the raw name but keeps a nickname verbatim', () {
+      expect(
+        courseNamed('CALCULO DIFERENCIAL E INTEGRAL III').displayName,
+        'Calculo Diferencial e Integral III',
+      );
+      expect(
+        courseNamed(
+          'CALCULO DIFERENCIAL E INTEGRAL III',
+          nickname: 'CÁLC III',
+        ).displayName,
+        'CÁLC III',
+      );
+    });
+  });
+
   test('course record round-trips through the Firestore schema', () {
     final record = CourseRecord(
       id: 'poo',
