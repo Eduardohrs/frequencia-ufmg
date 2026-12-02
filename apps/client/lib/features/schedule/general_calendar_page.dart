@@ -1020,83 +1020,99 @@ class _GeneralCalendarPageState extends State<GeneralCalendarPage> {
                   )
                 else
                   Text('Tipo: ${_dateKindLabel(entry.session.date?.kind)}'),
-                if (entry.session.session case final session?) ...[
+                if (entry.session.session case final session?)
                   if (widget.onOpenAttendance != null &&
                       entry.course.tracksAttendance &&
                       session.calendarStatus.requiresAttendance &&
                       !session.startsAt.isAfter(widget.now()))
-                    TextButton(
-                      key: const Key('calendar-entry-attendance'),
-                      onPressed: () => _openSessionAction(
-                        sheet,
-                        entry,
-                        session,
-                        widget.onOpenAttendance!,
-                        'attendance',
-                      ),
-                      child: Text(
-                        session.absences == null
-                            ? 'Registrar frequência'
-                            : 'Editar frequência',
+                    Padding(
+                      padding: const EdgeInsets.only(top: 16),
+                      child: FilledButton.icon(
+                        key: const Key('calendar-entry-attendance'),
+                        onPressed: () => _openSessionAction(
+                          sheet,
+                          entry,
+                          session,
+                          widget.onOpenAttendance!,
+                          'attendance',
+                        ),
+                        icon: const Icon(Icons.fact_check_outlined),
+                        label: Text(
+                          session.absences == null
+                              ? 'Registrar frequência'
+                              : 'Editar frequência',
+                        ),
                       ),
                     ),
+                const SizedBox(height: 8),
+                if (entry.session.session case final session?)
                   if (widget.onOpenLessons != null)
-                    TextButton(
+                    _EntryLink(
                       key: const Key('calendar-entry-lessons'),
-                      onPressed: () => _openSessionAction(
+                      icon: Icons.event_repeat_outlined,
+                      label: 'Avaliação e reposições',
+                      onTap: () => _openSessionAction(
                         sheet,
                         entry,
                         session,
                         widget.onOpenLessons!,
                         'lessons',
                       ),
-                      child: const Text('Avaliação e reposições'),
                     ),
-                ],
                 if (widget.onOpenActivities != null &&
                     (entry.session.date != null || entry.session.title != null))
-                  TextButton(
+                  _EntryLink(
                     key: const Key('calendar-entry-open-date'),
-                    onPressed: () => Navigator.pop(sheet, false),
-                    child: Text(
-                      entry.session.date != null
-                          ? 'Abrir prazo'
-                          : 'Ver atividades e plano',
-                    ),
+                    icon: Icons.assignment_outlined,
+                    label: entry.session.date != null
+                        ? 'Abrir prazo'
+                        : 'Ver atividades e plano',
+                    onTap: () => Navigator.pop(sheet, false),
                   ),
                 if (widget.onOpenCourse != null)
-                  TextButton(
-                    onPressed: () => Navigator.pop(sheet, true),
-                    child: const Text('Abrir disciplina'),
+                  _EntryLink(
+                    icon: Icons.class_outlined,
+                    label: 'Abrir disciplina',
+                    onTap: () => Navigator.pop(sheet, true),
                   ),
                 if (widget.onChangeSessionStatus != null &&
                     entry.session.session != null) ...[
+                  const Divider(height: 24),
+                  Text(
+                    'Esta aula',
+                    style: Theme.of(sheet).textTheme.labelLarge?.copyWith(
+                      color: Theme.of(sheet).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                   if (entry.session.session!.calendarStatus ==
                       SessionCalendarStatus.scheduled) ...[
-                    TextButton(
+                    _EntryLink(
                       key: const Key('calendar-entry-mark-cancelled'),
-                      onPressed: () => _changeEntryStatus(
+                      icon: Icons.event_busy_outlined,
+                      label: 'Marcar cancelada/feriado',
+                      onTap: () => _changeEntryStatus(
                         entry,
                         SessionCalendarStatus.cancelled,
                       ),
-                      child: const Text('Marcar cancelada/feriado'),
                     ),
-                    TextButton(
+                    _EntryLink(
                       key: const Key('calendar-entry-mark-no-call'),
-                      onPressed: () => _changeEntryStatus(
+                      icon: Icons.do_not_disturb_on_outlined,
+                      label: 'Marcar aula sem chamada',
+                      onTap: () => _changeEntryStatus(
                         entry,
                         SessionCalendarStatus.noCall,
                       ),
-                      child: const Text('Marcar aula sem chamada'),
                     ),
                   ] else
-                    TextButton(
+                    _EntryLink(
                       key: const Key('calendar-entry-restore'),
-                      onPressed: () => _changeEntryStatus(
+                      icon: Icons.restore,
+                      label: 'Restaurar aula',
+                      onTap: () => _changeEntryStatus(
                         entry,
                         SessionCalendarStatus.scheduled,
                       ),
-                      child: const Text('Restaurar aula'),
                     ),
                 ],
                 TextButton(
@@ -1379,3 +1395,28 @@ String _dateKindLabel(String? kind) => switch (kind) {
   'assignment' => 'Trabalho',
   _ => 'Evento',
 };
+
+/// A full-width, left-aligned action row for the calendar entry sheet, so
+/// secondary actions scan as a list instead of a column of centred links.
+class _EntryLink extends StatelessWidget {
+  const _EntryLink({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    minTileHeight: 48,
+    leading: Icon(icon),
+    title: Text(label),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: onTap,
+  );
+}

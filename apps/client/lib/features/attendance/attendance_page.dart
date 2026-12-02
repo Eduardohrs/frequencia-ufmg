@@ -11,6 +11,7 @@ import '../../backend/python_backend_transport.dart';
 import '../../data/academic_repositories.dart';
 import '../../data/calendar_status.dart';
 import '../../design/app_motion.dart';
+import '../../design/app_theme.dart';
 import '../../design/course_identity.dart';
 import '../../domain/attendance.dart';
 import '../../observability/app_logger.dart';
@@ -92,7 +93,7 @@ class _AttendancePageState extends State<AttendancePage> {
     builder: (_) => _AttendanceDialog(
       session: session,
       contextLabel:
-          '${widget.courseName ?? widget.courseCode ?? 'Disciplina'} • ${_dateTime(tz.TZDateTime.from(session.startsAt, widget.location))} – ${_dateTime(tz.TZDateTime.from(session.endsAt, widget.location))}',
+          '${widget.courseName ?? widget.courseCode ?? 'Disciplina'} • ${_sessionRange(tz.TZDateTime.from(session.startsAt, widget.location), tz.TZDateTime.from(session.endsAt, widget.location))}',
       attendanceEvaluator: widget.sessionWritesEnabled
           ? null
           : widget.attendanceEvaluator,
@@ -448,11 +449,10 @@ class _AttendancePageState extends State<AttendancePage> {
     return Card(
       key: Key('attendance-session-${session.id}'),
       elevation: 0,
-      color: highlighted
-          ? colorScheme.tertiaryContainer
-          : overdue
-          ? colorScheme.errorContainer
-          : null,
+      // A class still waiting for its attendance is a to-do, not an absence:
+      // keep the card neutral and flag it with a warning chip. Red stays
+      // reserved for confirmed absences and errors.
+      color: highlighted ? colorScheme.tertiaryContainer : null,
       child: ListTile(
         title: Wrap(
           spacing: 8,
@@ -460,7 +460,7 @@ class _AttendancePageState extends State<AttendancePage> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(_dateTime(local)),
-            if (overdue) const _StatusBadge('Falta informar'),
+            if (overdue) const _StatusBadge('Falta informar', pending: true),
             if (highlighted) const _StatusBadge('Selecionada pelo alerta'),
           ],
         ),
@@ -565,21 +565,32 @@ class _OverviewValue extends StatelessWidget {
 }
 
 class _StatusBadge extends StatelessWidget {
-  const _StatusBadge(this.label);
+  const _StatusBadge(this.label, {this.pending = false});
 
   final String label;
+  final bool pending;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: Text(label, style: Theme.of(context).textTheme.labelMedium),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final warning =
+        Theme.of(context).extension<AppSemanticColors>()?.warning ??
+        colors.tertiary;
+    return DecoratedBox(
+      key: pending ? const Key('attendance-pending-badge') : null,
+      decoration: BoxDecoration(
+        color: pending ? warning.withValues(alpha: .14) : colors.surface,
+        border: pending
+            ? Border.all(color: warning.withValues(alpha: .6))
+            : null,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+      ),
+    );
+  }
 }
 
 bool _requiresAttendance(SessionRecord session) =>
@@ -799,5 +810,14 @@ String _calendarLabel(SessionCalendarStatus status) => switch (status) {
 String _date(DateTime value) =>
     '${value.day.toString().padLeft(2, '0')}/${value.month.toString().padLeft(2, '0')}/${value.year}';
 
-String _dateTime(DateTime value) =>
-    '${_date(value)} • ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+String _hm(DateTime value) =>
+    '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+
+String _dateTime(DateTime value) => '${_date(value)} • ${_hm(value)}';
+
+/// "30/11/2026 • 20:55–22:35" for a same-day class instead of repeating the
+/// date on both ends.
+String _sessionRange(DateTime start, DateTime end) {
+  final sameDay = _date(start) == _date(end);
+  return '${_dateTime(start)}–${sameDay ? _hm(end) : _dateTime(end)}';
+}

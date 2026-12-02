@@ -212,6 +212,14 @@ void main() {
     expect(find.text('Hoje'), findsOneWidget);
     expect(find.text('Selecionada pelo alerta'), findsOneWidget);
     expect(find.text('Falta informar'), findsNWidgets(2));
+    expect(find.byKey(const Key('attendance-pending-badge')), findsNWidgets(2));
+    // A pending class is a to-do, not an absence: no red card surface.
+    expect(
+      tester
+          .widget<Card>(find.byKey(const Key('attendance-session-pending-old')))
+          .color,
+      isNull,
+    );
     expect(
       tester
           .getTopLeft(
