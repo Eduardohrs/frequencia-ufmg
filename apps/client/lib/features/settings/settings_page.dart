@@ -431,9 +431,20 @@ class _CampusPickerState extends State<_CampusPicker> {
         ? const Center(child: CircularProgressIndicator())
         : _failed
         ? Center(
-            child: TextButton(
-              onPressed: _load,
-              child: const Text('Tentar novamente'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Não foi possível carregar os campi.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: _load,
+                  child: const Text('Tentar novamente'),
+                ),
+              ],
             ),
           )
         : ListView(
