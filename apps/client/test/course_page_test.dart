@@ -3733,6 +3733,28 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      // Accessibility: the tile is one button, so its merged label must lead
+      // with the course identity, not the verbose 25%-rule tooltip. The
+      // explanation stays a pointer-only tooltip (excludeFromSemantics).
+      final semanticsHandle = tester.ensureSemantics();
+      final saldoLabel = tester
+          .getSemantics(find.byKey(const Key('course-card-saldo')))
+          .label;
+      expect(saldoLabel, contains('Saldo: 1 falta'));
+      expect(saldoLabel, isNot(contains('Faltas que ainda podem ser usadas')));
+      final onlineLabel = tester
+          .getSemantics(find.byKey(const Key('course-card-online')))
+          .label;
+      expect(
+        onlineLabel,
+        isNot(contains('não há controle de frequência presencial')),
+      );
+      final semChamadaLabel = tester
+          .getSemantics(find.byKey(const Key('course-card-sem-chamada')))
+          .label;
+      expect(semChamadaLabel, isNot(contains('não registra faltas')));
+      semanticsHandle.dispose();
     },
   );
 
