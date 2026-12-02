@@ -251,8 +251,22 @@ class MaterialDownloadBridge(private val context: Context) {
 
     private fun dismissedKey(namespace: String) = "dismissed-$namespace"
 
+    /**
+     * Clearing an account's materials also forgets its download history:
+     * cancelled requests stay in WorkManager's database with their source URL
+     * (which carries the Moodle token) and file names in tags, so they are
+     * pruned once cancelled, and the account's dismissed list is removed.
+     */
     private fun cancelAll(arguments: Map<*, *>) {
-        workManager.cancelAllWorkByTag(namespaceTag(requireNamespace(arguments)))
+        val namespace = requireNamespace(arguments)
+        workManager.cancelAllWorkByTag(namespaceTag(namespace)).result.addListener(
+            { workManager.pruneWork() },
+            ContextCompat.getMainExecutor(context),
+        )
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .remove(dismissedKey(namespace))
+            .apply()
     }
 
     private fun requireNamespace(arguments: Map<*, *>): String {
