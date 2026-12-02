@@ -131,7 +131,10 @@ class CoursePage extends StatefulWidget {
   final BackupFileIo? backupFiles;
 
   /// Erases the account; the app returns to the sign-in screen afterwards.
-  final Future<void> Function()? onDeleteAccount;
+  /// It calls the given callback to stop device work once the server has
+  /// accepted the deletion.
+  final Future<void> Function(Future<void> Function() stopDeviceWork)?
+  onDeleteAccount;
   final bool scheduleReadsEnabled;
   final bool scheduleWritesEnabled;
   final bool sessionWritesEnabled;
@@ -1475,8 +1478,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
           onDeleteAccount: switch (widget.onDeleteAccount) {
             final delete? => () async {
               final navigator = Navigator.of(context);
-              await _stopDeviceWork();
-              await delete();
+              await delete(_stopDeviceWork);
               navigator.popUntil((route) => route.isFirst);
             },
             null => null,

@@ -204,12 +204,14 @@ class _AuthGateState extends State<AuthGate> {
             androidOfflineQueueEnabled: widget.androidOfflineQueueEnabled,
             checkpointDeliveryUpdates: widget.checkpointDeliveryUpdates,
             onDeleteAccount: switch (widget.accountErasureFactory) {
-              final factory? => () async {
+              final factory? => (stopDeviceWork) async {
                 await runAuditedOperation<void>(
                   logger: widget.logger,
                   operation: AuditedOperation.accountDeletion,
                   action: () async {
-                    await factory(user.id).erase();
+                    await factory(
+                      user.id,
+                    ).erase(afterBackendAccepted: stopDeviceWork);
                     await widget.authGateway.deleteAccount();
                   },
                 );

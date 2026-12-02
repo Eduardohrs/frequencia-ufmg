@@ -66,8 +66,12 @@ final class AccountErasure {
     }
   }
 
-  Future<void> erase() async {
+  /// [afterBackendAccepted] runs once the server agreed to delete (it
+  /// refuses while a sync runs), before any app data is removed, so device
+  /// work is only stopped when the deletion really goes ahead.
+  Future<void> erase({Future<void> Function()? afterBackendAccepted}) async {
     await backend?.deleteAccountData();
+    await afterBackendAccepted?.call();
     final user = FirestoreSchema.userDocument(userId);
     final courses = await store.list(FirestoreSchema.coursesCollection(userId));
     for (final course in courses) {

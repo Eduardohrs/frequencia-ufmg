@@ -37,11 +37,15 @@ final class _Store implements DocumentStore {
 }
 
 final class _Backend implements BackendAccountGateway {
-  _Backend(this.events);
+  _Backend(this.events, {this.error});
   final List<String> events;
+  final Object? error;
 
   @override
-  Future<void> deleteAccountData() async => events.add('backend');
+  Future<void> deleteAccountData() async {
+    if (error case final failure?) throw failure;
+    events.add('backend');
+  }
 }
 
 void main() {
@@ -116,6 +120,37 @@ void main() {
       ),
     );
     expect(ran, ['a', 'b']);
+  });
+
+  test('stops device work only after the server accepts', () async {
+    final store = _Store({
+      'users/u1/courses': ['c1'],
+    });
+    await AccountErasure(
+      userId: 'u1',
+      store: store,
+      backend: _Backend(store.events),
+    ).erase(afterBackendAccepted: () async => store.events.add('device'));
+    expect(store.events.take(2), ['backend', 'device']);
+    expect(store.batches, isNotEmpty);
+
+    final refused = _Store({
+      'users/u1/courses': ['c1'],
+    });
+    var stopped = false;
+    await expectLater(
+      AccountErasure(
+        userId: 'u1',
+        store: refused,
+        backend: _Backend(
+          refused.events,
+          error: const PythonBackendException(PythonBackendError.syncRunning),
+        ),
+      ).erase(afterBackendAccepted: () async => stopped = true),
+      throwsA(isA<PythonBackendException>()),
+    );
+    expect(stopped, isFalse);
+    expect(refused.batches, isEmpty);
   });
 
   test('local cleanup keeps other accounts on the device', () async {
