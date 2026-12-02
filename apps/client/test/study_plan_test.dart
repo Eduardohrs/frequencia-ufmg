@@ -13,18 +13,42 @@ void main() {
     expect(snapshot.enrollment.term, '2026-2');
     expect(snapshot.enrollment.courses.single.code, 'DCC001');
     expect(snapshot.enrollment.courses.single.workload, 60);
-    final current = snapshot.plans.first;
-    expect(current.kind, StudyPlanKind.current);
-    expect(current.createdAt, isNull);
+    final current = snapshot.plans.single;
+    expect(current.createdAt, '25/11/26 14:23');
     expect(current.warnings.single.term, '2026-2');
     final past = current.semesters.first;
     expect(past.globalGrade, '80,50');
+    expect(past.situacao, 'Integralizado');
     expect(past.workload.label, '360 h');
     final activity = past.activities.single;
-    expect(activity.prerequisites, ['DCC000 - INTRODUCAO']);
-    expect(activity.referencePeriod, 1);
+    expect(activity.group, 'Obrigatórias / Núcleo Específico');
     expect(activity.grade, '85,0');
-    expect(snapshot.plans.last.kind, StudyPlanKind.simulated);
+    expect(activity.conceito, isNull);
+  });
+
+  test('parses the optional conceito and semester situação', () {
+    final snapshot = StudyPlanSnapshot.fromDocument(
+      studyPlanDocument(
+        plans: [
+          studyPlanJson(
+            semesters: [
+              {
+                'term': '2026-2',
+                'workload': {'min': 60, 'max': null},
+                'globalGrade': null,
+                'situacao': 'Em curso',
+                'activities': [
+                  studyPlanActivityJson(conceito: 'A', status: 'Aprovado'),
+                ],
+              },
+            ],
+          ),
+        ],
+      ),
+    );
+    final semester = snapshot.plans.first.semesters.single;
+    expect(semester.situacao, 'Em curso');
+    expect(semester.activities.single.conceito, 'A');
   });
 
   test('workload label shows ranges only when they differ', () {
@@ -39,7 +63,6 @@ void main() {
     ('json root', {...studyPlanDocument(), 'planJson': '[]'}),
     ('json version', studyPlanDocument(json: {'schemaVersion': 2})),
     ('source', studyPlanDocument(json: {'source': 'moodle'})),
-    ('kind', studyPlanDocument(plans: [studyPlanJson(kind: 'desativado')])),
     ('object', studyPlanDocument(json: {'enrollment': []})),
     ('list', studyPlanDocument(json: {'plans': {}})),
     (
@@ -82,7 +105,7 @@ void main() {
 
     expect(reader.calls, [false, true]);
     expect(load.fromCache, isTrue);
-    expect(load.snapshot!.plans, hasLength(2));
+    expect(load.snapshot!.plans, hasLength(1));
   });
 
   test('source reports a missing snapshot', () async {

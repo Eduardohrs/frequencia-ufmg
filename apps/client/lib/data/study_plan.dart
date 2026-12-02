@@ -69,22 +69,16 @@ final class StudyPlanEnrolledCourse {
   final int workload;
 }
 
-enum StudyPlanKind { current, simulated }
-
+/// The student's current ("Vigente") study plan. SIGA only exposes this one
+/// over JSON, so simulated plans are not read.
 final class StudyPlan {
   const StudyPlan({
-    required this.kind,
     required this.createdAt,
     required this.semesters,
     required this.warnings,
   });
 
   factory StudyPlan._parse(Map<String, Object?> json) => StudyPlan(
-    kind: switch (json['kind']) {
-      'vigente' => StudyPlanKind.current,
-      'simulado' => StudyPlanKind.simulated,
-      _ => throw const FormatException('invalid study plan kind'),
-    },
     createdAt: _optionalString(json['createdAt']),
     semesters: [
       for (final semester in _list(json['semesters']))
@@ -100,8 +94,6 @@ final class StudyPlan {
     ],
   );
 
-  final StudyPlanKind kind;
-
   /// As SIGA shows it (for example `25/11/26 14:23`).
   final String? createdAt;
   final List<StudyPlanSemester> semesters;
@@ -116,6 +108,7 @@ final class StudyPlanSemester {
     required this.workload,
     required this.globalGrade,
     required this.activities,
+    this.situacao,
   });
 
   factory StudyPlanSemester._parse(Map<String, Object?> json) =>
@@ -123,6 +116,7 @@ final class StudyPlanSemester {
         term: _string(json['term']),
         workload: StudyPlanWorkload._parse(_map(json['workload'])),
         globalGrade: _optionalString(json['globalGrade']),
+        situacao: _optionalString(json['situacao']),
         activities: [
           for (final activity in _list(json['activities']))
             StudyPlanActivity._parse(activity),
@@ -132,6 +126,9 @@ final class StudyPlanSemester {
   final String term;
   final StudyPlanWorkload workload;
   final String? globalGrade;
+
+  /// The semester situation as SIGA writes it, when it reports one.
+  final String? situacao;
   final List<StudyPlanActivity> activities;
 }
 
@@ -155,15 +152,11 @@ final class StudyPlanActivity {
     required this.code,
     required this.title,
     required this.workload,
-    this.subject,
-    this.referencePeriod,
-    this.prerequisites = const [],
-    this.additionalPrerequisite,
     this.group,
     this.grade,
     this.attendance,
     this.status,
-    this.notes,
+    this.conceito,
   });
 
   factory StudyPlanActivity._parse(Map<String, Object?> json) =>
@@ -171,33 +164,23 @@ final class StudyPlanActivity {
         code: _string(json['code']),
         title: _string(json['title']),
         workload: StudyPlanWorkload._parse(_map(json['workload'])),
-        subject: _optionalString(json['subject']),
-        referencePeriod: json['referencePeriod'] == null
-            ? null
-            : _int(json['referencePeriod']),
-        prerequisites: [
-          for (final item in _rawList(json['prerequisites'])) _string(item),
-        ],
-        additionalPrerequisite: _optionalString(json['additionalPrerequisite']),
         group: _optionalString(json['group']),
         grade: _optionalString(json['grade']),
         attendance: _optionalString(json['attendance']),
         status: _optionalString(json['status']),
-        notes: _optionalString(json['notes']),
+        conceito: _optionalString(json['conceito']),
       );
 
   final String code;
   final String title;
   final StudyPlanWorkload workload;
-  final String? subject;
-  final int? referencePeriod;
-  final List<String> prerequisites;
-  final String? additionalPrerequisite;
   final String? group;
   final String? grade;
   final String? attendance;
   final String? status;
-  final String? notes;
+
+  /// SIGA's letter concept for the activity, when it reports one.
+  final String? conceito;
 }
 
 final class StudyPlanWarning {
@@ -260,7 +243,6 @@ extension SigaCourseResults on StudyPlanSnapshot {
   SigaCourseResult? resultFor({required String code, required String term}) {
     final wanted = _normalizedCode(code);
     for (final plan in plans) {
-      if (plan.kind != StudyPlanKind.current) continue;
       for (final semester in plan.semesters) {
         if (semester.term != term) continue;
         for (final activity in semester.activities) {
