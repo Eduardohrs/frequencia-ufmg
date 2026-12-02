@@ -302,6 +302,8 @@ describe("operational logs", () => {
     await assertFails(setDoc(doc(dbFor('alice'),path),{...value,password:'no'}));
     await assertFails(setDoc(doc(dbFor('alice'),path),{stateJson:'x'.repeat(750001)}));
     await assertFails(setDoc(doc(dbFor('alice'),'users/alice/syncJobs/other'),value));
+    await assertFails(deleteDoc(doc(dbFor('bob'),path)));
+    await assertSucceeds(deleteDoc(doc(dbFor('alice'),path)));
   });
 
   test("sync progress is bounded and isolated by user", async () => {
@@ -317,6 +319,8 @@ describe("operational logs", () => {
     await assertFails(setDoc(doc(dbFor("alice"), path), {...progress, completed: 4}));
     await assertFails(setDoc(doc(dbFor("alice"), path), {...progress, password: "no"}));
     await assertFails(setDoc(doc(dbFor("alice"), "users/alice/syncProgress/other"), progress));
+    await assertFails(deleteDoc(doc(dbFor("bob"), path)));
+    await assertSucceeds(deleteDoc(doc(dbFor("alice"), path)));
   });
 
   test("moodle calendar checkpoints are bounded, term-scoped and isolated by user", async () => {
@@ -338,7 +342,6 @@ describe("operational logs", () => {
     await assertSucceeds(setDoc(reference, operationalLog()));
     await assertSucceeds(getDoc(reference));
     await assertFails(updateDoc(reference, { outcome: "succeeded" }));
-    await assertFails(deleteDoc(reference));
   });
 
   test("accepts bounded client interaction diagnostics", async () => {
@@ -364,7 +367,16 @@ describe("operational logs", () => {
     );
   });
 
-  test("owner can delete only an expired log", async () => {
+  test("owner can erase a current log; nobody else can", async () => {
+    const path = logPath("alice", "current-log");
+    await seed(path, operationalLog({ occurredAt: updatedAt }));
+
+    await assertFails(deleteDoc(doc(dbFor("bob"), path)));
+    await assertFails(deleteDoc(doc(anonymousDb(), path)));
+    await assertSucceeds(deleteDoc(doc(dbFor("alice"), path)));
+  });
+
+  test("owner can delete an expired log", async () => {
     const expiredPath = logPath("alice", "expired");
     const expiredAt = Timestamp.fromDate(new Date(Date.now() - 60 * 1000));
     const oldOccurredAt = Timestamp.fromDate(new Date(Date.now() - 31 * 24 * 60 * 60 * 1000));
@@ -779,8 +791,9 @@ describe("credential lifetime evidence", () => {
     })));
     await assertSucceeds(getDocs(collection(db, "users/alice/credentialLifetimeEvents")));
     await assertFails(updateDoc(doc(db, path), { event: "renewed" }));
-    await assertFails(deleteDoc(doc(db, path)));
     await assertFails(getDoc(doc(dbFor("bob"), path)));
+    await assertFails(deleteDoc(doc(dbFor("bob"), path)));
+    await assertSucceeds(deleteDoc(doc(db, path)));
 
     const expired = eventPath("alice", "expired-event-1");
     await seed(expired, lifetimeEvent({ expiresAt: Timestamp.fromDate(new Date("2026-01-01T00:00:00Z")) }));

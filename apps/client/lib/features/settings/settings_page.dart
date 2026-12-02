@@ -1,4 +1,5 @@
 import '../../data/user_data_export.dart';
+import 'account_deletion_tile.dart';
 import 'backup_file_io.dart';
 import 'data_portability_section.dart';
 import 'dart:async';
@@ -217,6 +218,7 @@ class AppSettingsPage extends StatelessWidget {
     this.portability,
     this.backupFiles,
     this.onRestored,
+    this.onDeleteAccount,
     super.key,
   });
 
@@ -234,6 +236,7 @@ class AppSettingsPage extends StatelessWidget {
   final UserDataPortability? portability;
   final BackupFileIo? backupFiles;
   final VoidCallback? onRestored;
+  final Future<void> Function()? onDeleteAccount;
 
   Future<void> _openUfmgMail(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -357,6 +360,10 @@ class AppSettingsPage extends StatelessWidget {
               icon: const Icon(Icons.logout),
               label: const Text('Sair da conta'),
             ),
+            if (onDeleteAccount case final delete?) ...[
+              const SizedBox(height: 16),
+              AccountDeletionTile(onDelete: delete),
+            ],
           ],
         ),
       ),

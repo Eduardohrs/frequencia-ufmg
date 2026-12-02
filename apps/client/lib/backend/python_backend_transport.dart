@@ -101,6 +101,12 @@ abstract interface class BackendIdentityVerifier {
   Future<void> verifyIdentity();
 }
 
+/// Erases what the backend keeps for the signed-in person (UFMG session,
+/// Moodle token, drafts and pendencies). Repeating it is safe.
+abstract interface class BackendAccountGateway {
+  Future<void> deleteAccountData();
+}
+
 abstract interface class BackendUFMGSessionGateway {
   Future<PythonUFMGSessionStatus> getUFMGSessionStatus();
 
@@ -1836,7 +1842,8 @@ final class PythonBackendTransport
         BackendSchedulePendencyGateway,
         BackendRegistrationDraftGateway,
         BackendOverviewGateway,
-        BackendTeachingPlanBatchGateway {
+        BackendTeachingPlanBatchGateway,
+        BackendAccountGateway {
   PythonBackendTransport({
     required Uri endpoint,
     required PythonBackendTokens tokens,
@@ -1899,6 +1906,23 @@ final class PythonBackendTransport
       method: _BackendMethod.delete,
     );
     return _ufmgSessionStatus(response.body);
+  }
+
+  @override
+  Future<void> deleteAccountData() async {
+    final response = await _authenticatedRequest(
+      path: '/v1/account/data',
+      method: _BackendMethod.delete,
+    );
+    final Object? body;
+    try {
+      body = jsonDecode(response.body);
+    } on FormatException {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
+    if (body is! Map || body.length != 1 || body['deleted'] != true) {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
   }
 
   @override

@@ -520,6 +520,8 @@ service cloud.firestore {
 
     match /users/{userId}/syncJobs/{jobId} {
       allow get: if owns(userId) && jobId == 'current';
+      // Account deletion erases the owner's whole tree.
+      allow delete: if owns(userId);
       allow create, update: if owns(userId) && jobId == 'current'
         && hasExactFields(request.resource.data, ['stateJson'])
         && request.resource.data.stateJson is string
@@ -528,6 +530,7 @@ service cloud.firestore {
 
     match /users/{userId}/syncProgress/{progressId} {
       allow get: if owns(userId) && progressId == 'current';
+      allow delete: if owns(userId);
       allow create, update: if owns(userId) && progressId == 'current'
         && hasExactFields(request.resource.data, [
           'operationId', 'status', 'stage', 'completed', 'reviewRequired',
@@ -600,9 +603,8 @@ service cloud.firestore {
         && request.resource.data.expiresAt > request.time
         && request.resource.data.expiresAt <= request.time + duration.value(31, 'd');
       allow update: if false;
-      allow delete: if owns(userId)
-        && resource.data.expiresAt is timestamp
-        && resource.data.expiresAt <= request.time;
+      // Owners may erase their own evidence (account deletion).
+      allow delete: if owns(userId);
     }
 
     // Last successful SIGA read; lets background syncs reuse enrollment and
@@ -678,9 +680,8 @@ service cloud.firestore {
       allow create: if owns(userId)
         && isValidOperationalLog(request.resource.data);
       allow update: if false;
-      allow delete: if owns(userId)
-        && resource.data.expiresAt is timestamp
-        && resource.data.expiresAt <= request.time;
+      // Owners may erase their own operational logs (account deletion).
+      allow delete: if owns(userId);
     }
 
     match /{document=**} {

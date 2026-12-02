@@ -44,6 +44,23 @@ Em Ajustes → "Seus dados":
   o que existe só na conta é mantido. O backup não carrega UID, então nunca
   mistura contas: grava sempre na conta logada.
 
+## Exclusão da conta (sessão 57)
+
+Ajustes → "Excluir conta e dados" exige digitar `EXCLUIR`. A ordem permite
+repetir após uma falha:
+
+1. `DELETE /v1/account/data` apaga o que só o backend guarda: sessão UFMG,
+   token Moodle, rascunhos de cadastro e pendências de grade (Appwrite).
+2. O app apaga toda a árvore `users/{uid}` no Firestore (cada disciplina e suas
+   subcoleções, estados de sincronização, credenciais, evidências, caixa
+   Moodle) e, por último, os logs operacionais. As regras permitem ao dono
+   apagar `syncJobs`, `syncProgress`, logs e evidências de credencial para isso.
+3. Limpa o aparelho: senha UFMG salva (Keystore) e `SharedPreferences`.
+4. Exclui a identidade no Firebase Auth (pode pedir para confirmar a conta
+   Google se o login não for recente) e volta para a tela de entrada.
+
+A conta UFMG, o SIGA e o Moodle não são alterados.
+
 ## Gate antes do beta
 
 A sessão de privacidade e recuperação deve entregar uma exportação versionada dos

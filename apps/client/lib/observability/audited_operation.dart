@@ -16,6 +16,7 @@ String newCorrelationId(String label) {
 enum AuditedOperation {
   googleSignIn('auth_google_sign_in'),
   logout('auth_logout'),
+  accountDeletion('account_deletion'),
   attendancePermissionsOpen('attendance_permissions_open'),
   attendancePermissionsRead('attendance_permissions_read'),
   attendancePermissionAction('attendance_permission_action'),

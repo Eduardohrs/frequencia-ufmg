@@ -1,3 +1,6 @@
+import 'package:shared_preferences/shared_preferences.dart';
+import 'data/ufmg_credential_vault.dart';
+import 'data/account_erasure.dart';
 import 'dart:async';
 
 import 'features/navigation/product_navigation.dart';
@@ -198,6 +201,21 @@ Future<void> main() async {
           : null,
       androidOfflineQueueEnabled:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      // coverage:ignore-start
+      accountErasureFactory: (userId) => AccountErasure(
+        userId: userId,
+        store: TimeoutDocumentStore(
+          FirebaseDocumentStore(FirebaseFirestore.instance),
+        ),
+        backend: backend is BackendAccountGateway
+            ? backend as BackendAccountGateway
+            : null,
+        localCleanup: [
+          ufmgCredentialVault.forget,
+          SharedPreferencesAsync().clear,
+        ],
+      ),
+      // coverage:ignore-end
     ),
   );
   await logger.logEvent('app_started');
@@ -229,6 +247,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
     this.overviewReadsEnabled = false,
     this.androidOfflineQueueEnabled = false,
     this.checkpointDeliveryUpdates,
+    this.accountErasureFactory,
     super.key,
   });
 
@@ -258,6 +277,9 @@ class FrequenciaUFMGApp extends StatelessWidget {
   final bool overviewReadsEnabled;
   final bool androidOfflineQueueEnabled;
   final Stream<Map<String, Object?>>? checkpointDeliveryUpdates;
+
+  /// Builds the eraser used by "Excluir conta e dados"; null hides it.
+  final AccountErasure Function(String userId)? accountErasureFactory;
 
   @override
   Widget build(BuildContext context) {
@@ -306,6 +328,7 @@ class FrequenciaUFMGApp extends StatelessWidget {
           overviewReadsEnabled: overviewReadsEnabled,
           androidOfflineQueueEnabled: androidOfflineQueueEnabled,
           checkpointDeliveryUpdates: checkpointDeliveryUpdates,
+          accountErasureFactory: accountErasureFactory,
         ),
       ),
     );

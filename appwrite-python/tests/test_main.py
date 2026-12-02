@@ -4860,3 +4860,93 @@ def test_respond_hides_makeup_plan_changes_from_installed_clients() -> None:
     contract_4 = {"x-academic-contract": "4"}
     context = FakeContext(FakeRequest("GET", "/v1/ufmg/sync/job", headers=contract_4))
     assert len(function._respond(context, body)["body"]["result"]["exceptions"][0]["changes"]) == 3
+
+
+def test_account_data_delete_erases_every_server_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    routes: list[str] = []
+    erased: list[tuple[str, str]] = []
+
+    def authenticate(_context: Any, _origin: str | None, route: str) -> tuple[str, None]:
+        routes.append(route)
+        return "firebase-user", None
+
+    class Sessions:
+        def disconnect(self, user_id: str) -> dict[str, bool]:
+            erased.append(("ufmg_session", user_id))
+            return {"connected": False}
+
+    class Tokens:
+        def delete(self, user_id: str) -> None:
+            erased.append(("moodle_token", user_id))
+
+    class Drafts:
+        def list_drafts(self, user_id: str) -> list[dict[str, Any]]:
+            return [{"$id": "d1"}, {"$id": "d2"}]
+
+        def delete_draft(self, draft_id: str, user_id: str) -> bool:
+            erased.append((draft_id, user_id))
+            return True
+
+    class Pendencies:
+        def list_pendencies(self, user_id: str) -> list[dict[str, Any]]:
+            return [{"$id": "p1"}]
+
+        def delete_pendency(self, pendency_id: str, user_id: str) -> bool:
+            erased.append((pendency_id, user_id))
+            return True
+
+    monkeypatch.setattr(function, "_authentication", authenticate)
+    monkeypatch.setattr(function, "_ufmg_session_service", lambda *_args: Sessions())
+    monkeypatch.setattr(function, "_moodle_token_store", lambda *_args: Tokens())
+    monkeypatch.setattr(function, "_draft_repository", lambda *_args: Drafts())
+    monkeypatch.setattr(function, "_pendency_repository", lambda *_args: Pendencies())
+
+    context = FakeContext(FakeRequest("DELETE", "/v1/account/data"))
+    result = function.main(context)
+
+    assert result["status"] == 200
+    assert result["body"] == {"deleted": True}
+    assert routes == ["/v1/account/data/delete"]
+    assert erased == [
+        ("ufmg_session", "firebase-user"),
+        ("moodle_token", "firebase-user"),
+        ("d1", "firebase-user"),
+        ("d2", "firebase-user"),
+        ("p1", "firebase-user"),
+    ]
+    events = [json.loads(item) for item in context.logs]
+    deleted = next(item for item in events if item["event"] == "account_data_deleted")
+    assert (deleted["drafts"], deleted["pendencies"]) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UFMGSessionStoreUnavailable(),
+        MoodleTokenStoreUnavailable(),
+        SecurityStoreUnavailable("down"),
+        StorageUnavailable("down"),
+        ValueError("bad config"),
+    ],
+)
+def test_account_data_delete_reports_unavailable_stores(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*_args: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(function, "_authentication", lambda *_args: ("firebase-user", None))
+    monkeypatch.setattr(function, "_ufmg_session_service", fail)
+
+    result = function.main(FakeContext(FakeRequest("DELETE", "/v1/account/data")))
+
+    assert result["status"] == 503
+    assert result["body"] == {"error": "account_data_store_unavailable"}
+
+
+def test_account_data_delete_requires_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
+    rejection = object()
+    monkeypatch.setattr(function, "_authentication", lambda *_args: (None, rejection))
+    assert function.main(FakeContext(FakeRequest("DELETE", "/v1/account/data"))) is rejection
