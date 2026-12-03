@@ -31,6 +31,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   String _query = '';
   Future<void> _saving = Future<void>.value();
   int _edits = 0;
+  OfferPreferences _stored = const OfferPreferences();
 
   @override
   void initState() {
@@ -52,6 +53,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
           ? const <String, String>{}
           : await widget.source.plannedActivities(term);
       if (!mounted) return false;
+      if (edits == _edits) _stored = state.preferences;
       setState(() {
         // An edit made while reading is newer than what was read.
         _state = edits == _edits
@@ -95,30 +97,31 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   /// the saved follow list.
   Future<void> _save(OfferPreferences preferences) {
     final previous = _state!;
-    _edits += 1;
+    final edit = ++_edits;
     setState(
       () => _state = ClassOffersState(
         preferences: preferences,
         snapshot: previous.snapshot,
       ),
     );
-    return _saving = _saving.then((_) => _write(preferences, previous));
+    return _saving = _saving.then((_) => _write(preferences, edit));
   }
 
-  Future<void> _write(
-    OfferPreferences preferences,
-    ClassOffersState previous,
-  ) async {
+  Future<void> _write(OfferPreferences preferences, int edit) async {
     try {
       await widget.source.save(preferences);
+      _stored = preferences;
     } catch (_) {
       if (!mounted) return;
-      setState(
-        () => _state = ClassOffersState(
-          preferences: previous.preferences,
-          snapshot: _state!.snapshot,
-        ),
-      );
+      // A newer edit is still queued and carries the whole document.
+      if (edit == _edits) {
+        setState(
+          () => _state = ClassOffersState(
+            preferences: _stored,
+            snapshot: _state!.snapshot,
+          ),
+        );
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Não foi possível salvar. Tente novamente.'),
@@ -273,7 +276,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
       Text('Semestre ${snapshot.term}', style: titles.bodySmall),
       if (unseen.isNotEmpty) ...[
         heading('Novidades (${unseen.length})'),
-        for (final change in unseen.take(30))
+        for (final change in unseen)
           ListTile(
             key: Key('offer-change-${change.id}'),
             contentPadding: EdgeInsets.zero,

@@ -362,6 +362,46 @@ void main() {
     expect(_saved(documents).choices, {'DCC002|TA'});
   });
 
+  testWidgets('a failed save never undoes a newer one', (tester) async {
+    final gate = Completer<void>();
+    final documents = FakeOfferDocuments(
+      snapshot: snapshotJson(
+        reports: [
+          reportJson(
+            offers: [
+              offerJson(),
+              offerJson(turma: 'TB'),
+            ],
+          ),
+        ],
+        changes: [for (var i = 0; i < 40; i++) changeJson(id: 'c$i')],
+      ),
+      preferences: preferencesJson(),
+    );
+    await _pump(tester, documents);
+    expect(find.text('Novidades (40)'), findsOneWidget);
+    final first = _key('offer-course:10008-DCC002|TA');
+    final second = _key('offer-course:10008-DCC002|TB');
+    tester.view.physicalSize = const Size(900, 12000);
+    await tester.pumpAndSettle();
+
+    documents
+      ..writeGate = gate.future
+      ..writeFailure = StateError('offline');
+    await tester.tap(first);
+    await tester.pump();
+    await tester.tap(second);
+    await tester.pump();
+    documents.writeFailure = null;
+    // The second write starts only after the first has failed.
+    documents.writeGate = null;
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(_saved(documents).choices, {'DCC002|TA', 'DCC002|TB'});
+    expect(tester.widget<CheckboxListTile>(second).value, isTrue);
+  });
+
   testWidgets('explains the missing catalog and the follow limit', (
     tester,
   ) async {

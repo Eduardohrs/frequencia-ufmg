@@ -131,8 +131,9 @@ final class FakeOfferDocuments implements ClassOffersDocuments {
 
   @override
   Future<void> writePreferencesJson(String json) async {
+    final failure = writeFailure;
     await writeGate;
-    if (writeFailure case final failure?) throw failure;
+    if (failure != null) throw failure;
     written.add(json);
     preferences = json;
   }
