@@ -33,7 +33,9 @@ class AccountDeletionTile extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 3),
               ),
               SizedBox(width: 16),
-              Expanded(child: Text('Excluindo sua conta e seus dados…')),
+              Expanded(
+                child: Text('Confirmando sua conta e excluindo seus dados…'),
+              ),
             ],
           ),
         ),

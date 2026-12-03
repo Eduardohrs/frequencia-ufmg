@@ -49,7 +49,10 @@ void main() {
     await tester.tap(find.byKey(const Key('delete-account-confirm')));
     await tester.pump();
     await tester.pump();
-    expect(find.text('Excluindo sua conta e seus dados…'), findsOneWidget);
+    expect(
+      find.text('Confirmando sua conta e excluindo seus dados…'),
+      findsOneWidget,
+    );
     gate.complete();
     await tester.pump();
     expect(find.byType(SnackBar), findsNothing);
@@ -66,7 +69,10 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const Key('delete-account-confirm')));
     await tester.pumpAndSettle();
-    expect(find.text('Excluindo sua conta e seus dados…'), findsNothing);
+    expect(
+      find.text('Confirmando sua conta e excluindo seus dados…'),
+      findsNothing,
+    );
     expect(
       find.textContaining('Não foi possível concluir a exclusão'),
       findsOneWidget,

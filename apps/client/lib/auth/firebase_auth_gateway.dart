@@ -59,7 +59,12 @@ class FirebaseAuthGateway implements AuthGateway {
       }
       rethrow;
     } on GoogleSignInException catch (error) {
-      if (error.code == GoogleSignInExceptionCode.canceled) {
+      // Closed, interrupted or never shown: nothing was erased yet.
+      if (const {
+        GoogleSignInExceptionCode.canceled,
+        GoogleSignInExceptionCode.interrupted,
+        GoogleSignInExceptionCode.uiUnavailable,
+      }.contains(error.code)) {
         throw IdentityNotConfirmed();
       }
       rethrow;
