@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
+import 'package:frequencia_ufmg/auth/auth_gateway.dart';
 import 'package:frequencia_ufmg/features/settings/account_deletion_tile.dart';
 
 void main() {
@@ -90,6 +91,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.textContaining('sincronização com a UFMG ainda está em andamento'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('says nothing was erased when the account is not confirmed', (
+    tester,
+  ) async {
+    await pump(tester, () async => throw IdentityNotConfirmed());
+    await tester.tap(find.byKey(const Key('settings-delete-account')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('delete-account-confirmation')),
+      'EXCLUIR',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('delete-account-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Confirme sua conta Google para excluir. Nada foi apagado.'),
       findsOneWidget,
     );
   });

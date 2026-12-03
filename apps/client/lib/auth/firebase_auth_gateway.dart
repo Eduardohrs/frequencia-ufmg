@@ -44,6 +44,45 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
+  Future<void> confirmIdentity() async {
+    final user = _firebaseAuth.currentUser;
+    if (user == null) return;
+    try {
+      await _reauthenticate(user);
+    } on FirebaseAuthException catch (error) {
+      if (const {
+        'popup-closed-by-user',
+        'cancelled-popup-request',
+        'user-cancelled',
+      }.contains(error.code)) {
+        throw IdentityNotConfirmed();
+      }
+      rethrow;
+    } on GoogleSignInException catch (error) {
+      if (error.code == GoogleSignInExceptionCode.canceled) {
+        throw IdentityNotConfirmed();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _reauthenticate(User user) async {
+    if (kIsWeb) {
+      await user.reauthenticateWithPopup(GoogleAuthProvider());
+      return;
+    }
+    await _ensureGoogleInitialized();
+    final account = await _googleSignIn.authenticate();
+    final idToken = account.authentication.idToken;
+    if (idToken == null) {
+      throw StateError('O Google não retornou um token de autenticação.');
+    }
+    await user.reauthenticateWithCredential(
+      GoogleAuthProvider.credential(idToken: idToken),
+    );
+  }
+
+  @override
   Future<void> deleteAccount() async {
     final user = _firebaseAuth.currentUser;
     if (user == null) return;
@@ -51,19 +90,7 @@ class FirebaseAuthGateway implements AuthGateway {
       await user.delete();
     } on FirebaseAuthException catch (error) {
       if (error.code != 'requires-recent-login') rethrow;
-      if (kIsWeb) {
-        await user.reauthenticateWithPopup(GoogleAuthProvider());
-      } else {
-        await _ensureGoogleInitialized();
-        final account = await _googleSignIn.authenticate();
-        final idToken = account.authentication.idToken;
-        if (idToken == null) {
-          throw StateError('O Google não retornou um token de autenticação.');
-        }
-        await user.reauthenticateWithCredential(
-          GoogleAuthProvider.credential(idToken: idToken),
-        );
-      }
+      await _reauthenticate(user);
       await user.delete();
     }
     if (!kIsWeb) {
