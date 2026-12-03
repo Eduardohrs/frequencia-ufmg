@@ -26,6 +26,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   Map<String, String> _planned = const {};
   bool _loadFailed = false;
   bool _refreshing = false;
+  bool _refreshAgain = false;
   bool _onlyPlanned = false;
   String _query = '';
   Future<void> _saving = Future<void>.value();
@@ -61,7 +62,11 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   }
 
   Future<void> _refresh({bool force = false}) async {
-    if (_refreshing) return;
+    if (_refreshing) {
+      // The running request may have read the follow list before it changed.
+      _refreshAgain = true;
+      return;
+    }
     setState(() => _refreshing = true);
     final outcome = await widget.source.refresh(force: force);
     if (!mounted) return;
@@ -71,6 +76,10 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
       _outcome = outcome;
       _refreshing = false;
     });
+    if (_refreshAgain) {
+      _refreshAgain = false;
+      await _refresh();
+    }
   }
 
   /// Writes run in order, and a refresh waits for them because the server reads

@@ -78,6 +78,45 @@ void main() {
     );
   });
 
+  test('ignores the schedule of a map that failed to refresh', () {
+    final stale = {
+      ...reportJson(
+        key: 'department:1008',
+        offers: [
+          offerJson(
+            teachers: ['FULANA'],
+            meetings: [
+              ['mon', '19:00', '20:40'],
+            ],
+          ),
+        ],
+      ),
+      'error': 'timeout',
+    };
+    final fresh = reportJson(
+      offers: [
+        offerJson(
+          meetings: [
+            ['tue', '19:00', '20:40'],
+          ],
+        ),
+        offerJson(
+          type: 'Prát.',
+          meetings: [
+            ['thu', '19:00', '20:40'],
+          ],
+        ),
+      ],
+    );
+
+    final offer = ClassOffersSnapshot.fromJson(
+      snapshotJson(reports: [stale, fresh]),
+    ).offersByKey.values.single;
+
+    expect(offer.schedule, 'Ter 19:00–20:40, Qui 19:00–20:40');
+    expect(offer.teachers, ['FULANA']);
+  });
+
   test('rejects unknown or malformed documents', () {
     for (final raw in [
       '[]',

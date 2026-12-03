@@ -284,6 +284,47 @@ void main() {
     expect(gateway.forced, [false, false]);
   });
 
+  testWidgets('reads again when a follow changes during a refresh', (
+    tester,
+  ) async {
+    final running = Completer<int>();
+    final gateway = FakeOffersGateway([running.future]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClassOffersPage(
+          source: ClassOffersSource(
+            documents: FakeOfferDocuments(
+              snapshot: snapshotJson(),
+              preferences: preferencesJson(follows: const []),
+            ),
+            gateway: gateway,
+            logger: SilentLogger(),
+          ),
+        ),
+      ),
+    );
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    await tester.tap(_key('offers-settings'));
+    await settle();
+    await tester.tap(_key('follow-add'));
+    await settle();
+    await tester.tap(_key('catalog-course:10008'));
+    await settle();
+    await tester.pageBack();
+    await settle();
+    expect(gateway.forced, [false]);
+
+    running.complete(0);
+    await tester.pumpAndSettle();
+    expect(gateway.forced, [false, false]);
+  });
+
   testWidgets('explains the missing catalog and the follow limit', (
     tester,
   ) async {

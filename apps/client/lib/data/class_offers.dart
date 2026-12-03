@@ -102,21 +102,35 @@ final class ClassOffer {
   /// department map has no type column, so the type is not part of it.
   String get key => '$code|$turma';
 
-  /// The same turma listed twice (another map, or a second type of class):
-  /// every time slot counts for clashes.
-  ClassOffer merge(ClassOffer other) => ClassOffer(
+  /// The same turma listed twice in one map (a second type of class): every
+  /// time slot counts for clashes.
+  ClassOffer merge(ClassOffer other) => fillFrom(other).withMeetings([
+    ...meetings,
+    for (final meeting in other.meetings)
+      if (!meetings.any((m) => m.label == meeting.label)) meeting,
+  ]);
+
+  /// Completes what this reading lacks from [other], keeping this schedule.
+  ClassOffer fillFrom(ClassOffer other) => ClassOffer(
     code: code,
     title: title,
     turma: turma,
     type: type.isEmpty ? other.type : type,
     workload: workload ?? other.workload,
     seats: seats ?? other.seats,
-    meetings: [
-      ...meetings,
-      for (final meeting in other.meetings)
-        if (!meetings.any((m) => m.label == meeting.label)) meeting,
-    ],
+    meetings: meetings,
     teachers: {...teachers, ...other.teachers}.toList(),
+  );
+
+  ClassOffer withMeetings(List<OfferMeeting> meetings) => ClassOffer(
+    code: code,
+    title: title,
+    turma: turma,
+    type: type,
+    workload: workload,
+    seats: seats,
+    meetings: meetings,
+    teachers: teachers,
   );
 
   String get schedule => meetings.isEmpty
@@ -273,11 +287,23 @@ final class ClassOffersSnapshot {
   final List<OfferChange> changes;
 
   /// Every offered turma once, even when two followed maps list it.
+  /// One offer per turma. A map that failed to refresh may be outdated, so it
+  /// only completes what the current maps list.
   Map<String, ClassOffer> get offersByKey {
     final offers = <String, ClassOffer>{};
-    for (final report in reports) {
-      for (final offer in report.offers ?? const <ClassOffer>[]) {
-        offers[offer.key] = offers[offer.key]?.merge(offer) ?? offer;
+    for (final outdated in [false, true]) {
+      for (final report in reports.where((r) => r.failed == outdated)) {
+        final own = <String, ClassOffer>{};
+        for (final offer in report.offers ?? const <ClassOffer>[]) {
+          own[offer.key] = own[offer.key]?.merge(offer) ?? offer;
+        }
+        for (final MapEntry(:key, :value) in own.entries) {
+          offers[key] = switch (offers[key]) {
+            null => value,
+            final listed when outdated => listed.fillFrom(value),
+            final listed => listed.merge(value),
+          };
+        }
       }
     }
     return offers;

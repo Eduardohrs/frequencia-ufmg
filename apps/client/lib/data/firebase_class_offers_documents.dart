@@ -40,6 +40,7 @@ final class FirebaseClassOffersDocuments implements ClassOffersDocuments {
         'updatedAt': FieldValue.serverTimestamp(),
         'preferencesJson': json,
       })
-      // Offline writes stay queued and the backend reads them once synced.
-      .timeout(_timeout);
+      // Offline writes stay queued and the backend reads them once synced, so a
+      // slow acknowledgement is not a failure; rejected writes still throw.
+      .timeout(_timeout, onTimeout: () {});
 }
