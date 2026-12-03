@@ -118,6 +118,7 @@ final class FakeOfferDocuments implements ClassOffersDocuments {
   final written = <String>[];
   Object? readFailure;
   Object? writeFailure;
+  Future<void>? writeGate;
 
   @override
   Future<String?> readSnapshotJson() async {
@@ -130,6 +131,7 @@ final class FakeOfferDocuments implements ClassOffersDocuments {
 
   @override
   Future<void> writePreferencesJson(String json) async {
+    await writeGate;
     if (writeFailure case final failure?) throw failure;
     written.add(json);
     preferences = json;

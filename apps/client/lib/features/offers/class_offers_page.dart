@@ -28,6 +28,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   bool _refreshing = false;
   bool _onlyPlanned = false;
   String _query = '';
+  Future<void> _saving = Future<void>.value();
 
   @override
   void initState() {
@@ -72,7 +73,9 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
     });
   }
 
-  Future<void> _save(OfferPreferences preferences) async {
+  /// Writes run in order, and a refresh waits for them because the server reads
+  /// the saved follow list.
+  Future<void> _save(OfferPreferences preferences) {
     final previous = _state!;
     setState(
       () => _state = ClassOffersState(
@@ -80,6 +83,13 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
         snapshot: previous.snapshot,
       ),
     );
+    return _saving = _saving.then((_) => _write(preferences, previous));
+  }
+
+  Future<void> _write(
+    OfferPreferences preferences,
+    ClassOffersState previous,
+  ) async {
     try {
       await widget.source.save(preferences);
     } catch (_) {
@@ -106,6 +116,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
         ),
       ),
     );
+    await _saving;
     if (!mounted) return;
     if (_followKeys(_state!.preferences) != before) await _refresh();
   }

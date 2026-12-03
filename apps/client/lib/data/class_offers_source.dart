@@ -38,8 +38,9 @@ final class ClassOffersSource {
        _reconnect = reconnect,
        _studyPlan = studyPlan;
 
-  /// Calls needed at most to read every followed map within the server budget.
-  static const _maxCalls = 4;
+  /// The server reads at least one report per call, and one call may be spent
+  /// finding out that the UFMG session expired.
+  static const _maxCalls = maxFollowedReports + 1;
 
   final ClassOffersDocuments _documents;
   final BackendClassOffersGateway _gateway;
@@ -90,9 +91,8 @@ final class ClassOffersSource {
     for (var call = 0; call < _maxCalls; call += 1) {
       try {
         final pending = await _gateway.refreshClassOffers(force: force);
+        // A forced refresh stays forced: the server skips what it just read.
         if (pending == 0) return;
-        // The reports already read are fresh; only the rest are due.
-        force = false;
       } on PythonBackendException catch (error) {
         final reconnect = _reconnect;
         if (error.code != PythonBackendError.ufmgReauthenticationRequired ||

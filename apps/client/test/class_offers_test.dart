@@ -242,7 +242,15 @@ void main() {
         await source(gateway).refresh(force: true),
         OffersRefreshOutcome.updated,
       );
-      expect(gateway.forced, [true, false, false]);
+      expect(gateway.forced, [true, true, true]);
+    });
+
+    test('reads every followed report even one per call', () async {
+      final gateway = FakeOffersGateway([_reauth, 7, 6, 5, 4, 3, 2, 1, 0]);
+
+      await source(gateway, reconnect: () async => true).refresh();
+
+      expect(gateway.answers, isEmpty);
     });
 
     test('logs in again once with the saved password', () async {

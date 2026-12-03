@@ -263,6 +263,27 @@ void main() {
     expect(gateway.forced, [false, false]);
   });
 
+  testWidgets('reads a new follow only after it is saved', (tester) async {
+    final gate = Completer<void>();
+    final documents = FakeOfferDocuments(
+      snapshot: snapshotJson(),
+      preferences: preferencesJson(follows: const []),
+    )..writeGate = gate.future;
+    final gateway = FakeOffersGateway();
+    await _pump(tester, documents, gateway: gateway);
+
+    await _tap(tester, find.text('Escolher cursos'));
+    await _tap(tester, _key('follow-add'));
+    await _tap(tester, _key('catalog-course:10008'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(gateway.forced, [false]);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.forced, [false, false]);
+  });
+
   testWidgets('explains the missing catalog and the follow limit', (
     tester,
   ) async {
