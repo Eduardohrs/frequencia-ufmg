@@ -8,6 +8,7 @@ dependencies = [
   "cryptography>=46,<51",
   "google-auth==2.62.0",
   "PyJWT[crypto]>=2.10,<3",
+  "pypdf>=6.1,<7",
   "tzdata>=2025.2,<2027",
 ]
 
