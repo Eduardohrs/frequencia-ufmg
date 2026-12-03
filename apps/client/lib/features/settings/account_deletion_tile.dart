@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../auth/auth_gateway.dart';
 import '../../backend/python_backend_transport.dart';
 
 /// "Excluir conta e dados": irreversible, so it asks the person to type a
@@ -32,7 +33,9 @@ class AccountDeletionTile extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 3),
               ),
               SizedBox(width: 16),
-              Expanded(child: Text('Excluindo sua conta e seus dados…')),
+              Expanded(
+                child: Text('Confirmando sua conta e excluindo seus dados…'),
+              ),
             ],
           ),
         ),
@@ -47,13 +50,16 @@ class AccountDeletionTile extends StatelessWidget {
           error.code == PythonBackendError.syncRunning;
       messenger.showSnackBar(
         SnackBar(
-          content: Text(
-            syncRunning
-                ? 'Uma sincronização com a UFMG ainda está em andamento. '
-                      'Espere alguns minutos e tente de novo; nada foi apagado.'
-                : 'Não foi possível concluir a exclusão. Tente de novo: o '
-                      'que já foi apagado não volta, e o restante será apagado.',
-          ),
+          content: Text(switch (error) {
+            IdentityNotConfirmed() =>
+              'Confirme sua conta Google para excluir. Nada foi apagado.',
+            _ when syncRunning =>
+              'Uma sincronização com a UFMG ainda está em andamento. '
+                  'Espere alguns minutos e tente de novo; nada foi apagado.',
+            _ =>
+              'Não foi possível concluir a exclusão. Tente de novo: o '
+                  'que já foi apagado não volta, e o restante será apagado.',
+          }),
         ),
       );
     }

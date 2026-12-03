@@ -212,6 +212,11 @@ class _AuthGateState extends State<AuthGate> {
                   logger: widget.logger,
                   operation: AuditedOperation.accountDeletion,
                   action: () async {
+                    // Confirm the Google account first: Firebase refuses to
+                    // delete an identity whose sign-in is old, and asking
+                    // after the data is gone would strand a signed-in,
+                    // empty account if the person closed the prompt.
+                    await widget.authGateway.confirmIdentity();
                     await factory(
                       user.id,
                     ).erase(afterBackendAccepted: stopDeviceWork);

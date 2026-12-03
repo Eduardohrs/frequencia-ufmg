@@ -535,7 +535,12 @@ void main() {
         accountErasureFactory: (userId) => AccountErasure(
           userId: userId,
           store: _ErasureStore(),
-          localCleanup: [() async => erased.add(userId)],
+          localCleanup: [
+            () async {
+              erased.add(userId);
+              gateway.calls.add('erase');
+            },
+          ],
         ),
       ),
     );
@@ -558,6 +563,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(erased, ['1']);
+    expect(gateway.calls, ['confirm', 'erase', 'delete']);
     expect(gateway.deleteCalls, 1);
     expect(find.text('Entrar com Google'), findsOneWidget);
     expect(logger.events, contains('account_deletion_succeeded'));
@@ -911,9 +917,20 @@ class _FakeAuthGateway implements AuthGateway {
   }
 
   int deleteCalls = 0;
+  int confirmCalls = 0;
+  bool confirmCancels = false;
+  final calls = <String>[];
+
+  @override
+  Future<void> confirmIdentity() async {
+    confirmCalls++;
+    calls.add('confirm');
+    if (confirmCancels) throw IdentityNotConfirmed();
+  }
 
   @override
   Future<void> deleteAccount() async {
+    calls.add('delete');
     deleteCalls++;
     _currentUser = null;
     _controller.add(null);
