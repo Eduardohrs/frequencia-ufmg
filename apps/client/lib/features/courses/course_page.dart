@@ -439,6 +439,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
       );
     }
     WidgetsBinding.instance.addObserver(this);
+    unawaited(widget.classOffersSource?.restoreSchedule());
     unawaited(_openRequestedClassOffers());
     _lastLocalDay = _localDay(widget.now());
     _dayWatchTimer = Timer.periodic(

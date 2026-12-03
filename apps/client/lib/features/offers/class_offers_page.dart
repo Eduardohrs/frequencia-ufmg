@@ -40,7 +40,10 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   }
 
   Future<void> _open() async {
-    if (await _reload()) await _refresh();
+    if (!await _reload()) return;
+    // What is on screen counts as told, even if the page closes mid-refresh.
+    await widget.source.markShown(_state!);
+    await _refresh();
   }
 
   Future<bool> _reload() async {

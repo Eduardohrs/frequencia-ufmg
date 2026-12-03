@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../observability/app_logger.dart';
+import '../observability/audited_operation.dart' show newCorrelationId;
+import '../observability/operation_diagnostics.dart';
 import 'class_offers_source.dart';
 
 const classOffersChannel = MethodChannel('br.ufmg.frequencia/class_offers');
@@ -128,29 +130,47 @@ Future<void> runClassOffersBackground({
   build,
   required AppLogger Function() logger,
 }) async {
+  final stopwatch = Stopwatch()..start();
+  final operationId = newCorrelationId('class_offers_background');
+  var stage = 'begin';
   try {
     final userId = await classOffersChannel.invokeMethod<String>('begin');
+    stage = 'initialize';
     final parts = await build(userId!);
     if (parts == null) {
+      stage = 'cancel';
       await classOffersChannel.invokeMethod('configure', {
         'userId': userId,
         'enabled': false,
       });
     } else {
+      stage = 'check';
       await runClassOffersCheck(
         source: parts.$1,
         watch: parts.$2,
-        notify: (title, body) => classOffersChannel.invokeMethod('notify', {
-          'title': title,
-          'body': body,
-        }),
+        notify: (title, body) async {
+          stage = 'notify';
+          await classOffersChannel.invokeMethod('notify', {
+            'title': title,
+            'body': body,
+          });
+          stage = 'check';
+        },
       );
     }
-  } catch (error) {
+  } catch (error, stack) {
     // The next period tries again.
-    await logger().logEvent(
-      'class_offers_background_failed',
-      parameters: {'failure': error.runtimeType.toString()},
+    recordOperationalFailure(
+      logger(),
+      error,
+      stack,
+      'class_offers_background',
+      {
+        'operation_id': operationId,
+        'stage': stage,
+        'duration_ms': stopwatch.elapsedMilliseconds,
+      },
+      failureCode: 'class_offers_background_failed',
     );
   } finally {
     await classOffersChannel.invokeMethod('done');

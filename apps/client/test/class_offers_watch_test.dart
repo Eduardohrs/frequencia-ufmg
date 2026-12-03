@@ -4,6 +4,7 @@ import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/class_offers.dart';
 import 'package:frequencia_ufmg/data/class_offers_source.dart';
 import 'package:frequencia_ufmg/data/class_offers_watch.dart';
+import 'package:frequencia_ufmg/observability/app_logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
@@ -100,6 +101,14 @@ void main() {
       (_) async => null,
     );
     expect(await source.takeOpenRequest(), isFalse);
+  });
+
+  test('restores the schedule from the saved preferences', () async {
+    await _source(FakeOfferDocuments(), device()).restoreSchedule();
+    expect(calls, isEmpty);
+
+    await _source(_documents(), device()).restoreSchedule();
+    expect((calls.single.arguments as Map)['enabled'], isTrue);
   });
 
   test('notifies each wanted change once', () async {
@@ -232,13 +241,50 @@ void main() {
       expect((calls[1].arguments as Map)['enabled'], isFalse);
     });
 
-    test('finishes after a failure', () async {
+    test('records the stage of a failure and finishes', () async {
+      final logger = _Errors();
       await runClassOffersBackground(
-        logger: SilentLogger.new,
+        logger: () => logger,
         build: (_) async => throw StateError('no firebase'),
       );
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        classOffersChannel,
+        (call) async {
+          calls.add(call);
+          if (call.method == 'notify') {
+            throw PlatformException(code: 'notifications_blocked');
+          }
+          return call.method == 'begin' ? 'user-1' : null;
+        },
+      );
+      await runClassOffersBackground(
+        logger: () => logger,
+        build: (_) async {
+          final watch = device();
+          return (_source(_documents(), watch), watch);
+        },
+      );
 
-      expect(calls.map((c) => c.method), ['begin', 'done']);
+      expect(logger.stages, ['initialize', 'notify']);
+      expect(calls.last.method, 'done');
     });
   });
+}
+
+final class _Errors implements AppLogger {
+  final stages = <Object?>[];
+
+  @override
+  Future<void> recordError(
+    Object error,
+    StackTrace stackTrace, {
+    required String context,
+    bool fatal = false,
+    Map<String, Object>? parameters,
+  }) async {
+    if (context == 'class_offers_background') stages.add(parameters?['stage']);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }

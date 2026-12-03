@@ -79,6 +79,16 @@ final class ClassOffersSource {
     await _schedule(preferences);
   }
 
+  /// Schedules the check from the saved preferences, for an account that just
+  /// signed in and has not opened the offers yet.
+  Future<void> restoreSchedule() => _deviceStep((watch) async {
+    final saved = await _documents.readPreferencesJson();
+    if (saved == null) return;
+    await watch.configure(
+      enabled: OfferPreferences.fromJson(saved).wantsNotifications,
+    );
+  });
+
   /// Whether a tapped notification asked for the offers screen; true once.
   Future<bool> takeOpenRequest() async {
     var requested = false;
