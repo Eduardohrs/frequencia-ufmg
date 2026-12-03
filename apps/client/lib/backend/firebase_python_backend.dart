@@ -52,6 +52,7 @@ final class _FirebasePythonBackendVerifier
         BackendScheduleGateway,
         BackendSessionGateway,
         BackendUFMGSessionGateway,
+        BackendClassOffersGateway,
         BackendUnifiedAcademicSyncGateway,
         BackendAcademicSyncProgressGateway,
         BackendResumableAcademicSyncGateway,
@@ -393,6 +394,12 @@ final class _FirebasePythonBackendVerifier
       courseId: courseId,
       sourceId: sourceId,
     );
+  }
+
+  @override
+  Future<int> refreshClassOffers({bool force = false}) async {
+    await (_activation ??= _activateAppCheck());
+    return _transport.refreshClassOffers(force: force);
   }
 
   @override

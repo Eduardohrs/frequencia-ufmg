@@ -51,6 +51,9 @@ import 'package:frequencia_ufmg/features/courses/course_page.dart';
 import 'package:frequencia_ufmg/features/attendance/attendance_page.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
+import 'package:frequencia_ufmg/data/class_offers_source.dart';
+
+import 'helpers/class_offers_fixture.dart';
 
 void main() {
   tz_data.initializeTimeZones();
@@ -4613,6 +4616,46 @@ void main() {
 
     expect(find.text('Plano de estudos'), findsOneWidget);
     expect(find.byKey(const Key('study-plan-empty')), findsOneWidget);
+  });
+
+  testWidgets('opens class offers from settings and connects UFMG there', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          ufmgSessionGateway: _UFMGGateway(),
+          classOffersSource: ClassOffersSource(
+            documents: FakeOfferDocuments(),
+            gateway: FakeOffersGateway([
+              const PythonBackendException(
+                PythonBackendError.ufmgReauthenticationRequired,
+              ),
+            ]),
+            logger: SilentLogger(),
+          ),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('profile-menu')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('settings-class-offers')));
+    await tester.tap(find.byKey(const Key('settings-class-offers')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Oferta de turmas'), findsOneWidget);
+    await tester.tap(find.text('Conectar'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ufmg-username')), findsOneWidget);
   });
 
   for (final persistent in [false, true]) {

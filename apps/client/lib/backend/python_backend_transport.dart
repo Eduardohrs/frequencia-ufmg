@@ -145,6 +145,11 @@ abstract interface class BackendUFMGSessionGateway {
   Future<PythonUFMGSigaSyncResult> syncSiga();
 }
 
+abstract interface class BackendClassOffersGateway {
+  /// Reads stale followed offer maps; returns how many still need a call.
+  Future<int> refreshClassOffers({bool force = false});
+}
+
 abstract interface class BackendTeachingPlanBatchGateway {
   Future<PythonTeachingPlanBatchResult> importMoodleTeachingPlansBatch({
     required List<PythonTeachingPlanBatchItem> plans,
@@ -1846,6 +1851,7 @@ final class PythonBackendTransport
         BackendRegistrationDraftGateway,
         BackendOverviewGateway,
         BackendTeachingPlanBatchGateway,
+        BackendClassOffersGateway,
         BackendAccountGateway {
   PythonBackendTransport({
     required Uri endpoint,
@@ -2804,6 +2810,27 @@ final class PythonBackendTransport
       }
       return result;
     } catch (_) {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
+  }
+
+  @override
+  Future<int> refreshClassOffers({bool force = false}) async {
+    final response = await _authenticatedRequest(
+      path: '/v1/offers/refresh',
+      method: _BackendMethod.post,
+      body: {'force': force},
+    );
+    try {
+      final value = jsonDecode(response.body);
+      if (value case {
+        'status': 'fresh' || 'refreshed' || 'no_follows',
+        'pending': final int pending,
+      } when pending >= 0) {
+        return pending;
+      }
+      throw const FormatException();
+    } on FormatException {
       throw const PythonBackendException(PythonBackendError.invalidResponse);
     }
   }

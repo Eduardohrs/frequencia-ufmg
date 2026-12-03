@@ -67,7 +67,9 @@ enum AuditedOperation {
   academicSync('academic_sync'),
   officialCalendarPreview('official_calendar_preview'),
   officialCalendarApply('official_calendar_apply'),
-  ufmgSync('ufmg_sync');
+  ufmgSync('ufmg_sync'),
+  classOffersRefresh('class_offers_refresh'),
+  classOffersPreferencesSave('class_offers_preferences_save');
 
   const AuditedOperation(this.eventPrefix);
 

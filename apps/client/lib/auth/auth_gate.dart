@@ -1,3 +1,4 @@
+import '../data/class_offers_source.dart';
 import '../data/account_erasure.dart';
 import '../data/app_update.dart';
 import '../design/course_visuals.dart';
@@ -37,6 +38,7 @@ class AuthGate extends StatefulWidget {
     this.sessionGateway,
     this.ufmgSessionGateway,
     this.studyPlanSourceFactory,
+    this.classOffersSourceFactory,
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.overviewRepository,
@@ -68,6 +70,7 @@ class AuthGate extends StatefulWidget {
   final BackendSessionGateway? sessionGateway;
   final BackendUFMGSessionGateway? ufmgSessionGateway;
   final StudyPlanSource Function(String userId)? studyPlanSourceFactory;
+  final ClassOffersSource Function(String userId)? classOffersSourceFactory;
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final AcademicOverviewRepository? overviewRepository;
@@ -192,6 +195,7 @@ class _AuthGateState extends State<AuthGate> {
             sessionGateway: widget.sessionGateway,
             ufmgSessionGateway: widget.ufmgSessionGateway,
             studyPlanSource: widget.studyPlanSourceFactory?.call(user.id),
+            classOffersSource: widget.classOffersSourceFactory?.call(user.id),
             ufmgSyncSchedule: widget.ufmgSyncSchedule,
             academicSyncSchedule: widget.academicSyncSchedule,
             overviewRepository: widget.overviewRepository,

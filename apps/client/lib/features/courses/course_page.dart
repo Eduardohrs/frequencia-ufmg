@@ -1,3 +1,5 @@
+import '../../data/class_offers_source.dart';
+import '../offers/class_offers_page.dart';
 import '../settings/backup_file_io.dart';
 import '../../data/user_data_export.dart';
 import '../../data/app_update.dart';
@@ -84,6 +86,7 @@ class CoursePage extends StatefulWidget {
     this.sessionGateway,
     this.ufmgSessionGateway,
     this.studyPlanSource,
+    this.classOffersSource,
     this.ufmgSyncSchedule,
     this.academicSyncSchedule,
     this.draftStore,
@@ -123,6 +126,7 @@ class CoursePage extends StatefulWidget {
   final BackendSessionGateway? sessionGateway;
   final BackendUFMGSessionGateway? ufmgSessionGateway;
   final StudyPlanSource? studyPlanSource;
+  final ClassOffersSource? classOffersSource;
   final UFMGSyncScheduleGateway? ufmgSyncSchedule;
   final UFMGSyncScheduleGateway? academicSyncSchedule;
   final CourseDraftStore? draftStore;
@@ -1474,6 +1478,20 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
               MaterialPageRoute(
                 settings: const RouteSettings(name: 'study_plan'),
                 builder: (_) => StudyPlanPage(source: source),
+              ),
+            ),
+            null => null,
+          },
+          onClassOffers: switch (widget.classOffersSource) {
+            final source? => () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                settings: const RouteSettings(name: 'class_offers'),
+                builder: (_) => ClassOffersPage(
+                  source: source,
+                  onConnectUfmg: widget.ufmgSessionGateway == null
+                      ? null
+                      : _openUFMGConnection,
+                ),
               ),
             ),
             null => null,
