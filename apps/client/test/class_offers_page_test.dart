@@ -325,6 +325,43 @@ void main() {
     expect(gateway.forced, [false, false]);
   });
 
+  testWidgets('keeps a choice made while the offers are read again', (
+    tester,
+  ) async {
+    final plan = _SlowReader();
+    final documents = FakeOfferDocuments(
+      snapshot: snapshotJson(),
+      preferences: preferencesJson(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClassOffersPage(
+          source: ClassOffersSource(
+            documents: documents,
+            gateway: FakeOffersGateway(),
+            logger: SilentLogger(),
+            studyPlan: StudyPlanSource(plan),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    plan.answer();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    // The reload after the refresh is now waiting for the study plan.
+    final tile = _key('offer-course:10008-DCC002|TA');
+    await tester.tap(tile);
+    await tester.pump();
+    plan.answer();
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<CheckboxListTile>(tile).value, isTrue);
+    expect(_saved(documents).choices, {'DCC002|TA'});
+  });
+
   testWidgets('explains the missing catalog and the follow limit', (
     tester,
   ) async {
@@ -367,4 +404,17 @@ final class _Reader implements StudyPlanDocumentReader {
   @override
   Future<StudyPlanDocument?> read({required bool cacheOnly}) async =>
       StudyPlanDocument(data, fromCache: false);
+}
+
+final class _SlowReader implements StudyPlanDocumentReader {
+  final _waiting = <Completer<StudyPlanDocument?>>[];
+
+  void answer() => _waiting.removeAt(0).complete(null);
+
+  @override
+  Future<StudyPlanDocument?> read({required bool cacheOnly}) {
+    final next = Completer<StudyPlanDocument?>();
+    _waiting.add(next);
+    return next.future;
+  }
 }

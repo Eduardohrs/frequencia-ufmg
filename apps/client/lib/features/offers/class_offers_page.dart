@@ -30,6 +30,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   bool _onlyPlanned = false;
   String _query = '';
   Future<void> _saving = Future<void>.value();
+  int _edits = 0;
 
   @override
   void initState() {
@@ -43,6 +44,8 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
 
   Future<bool> _reload() async {
     try {
+      final edits = _edits;
+      await _saving;
       final state = await widget.source.load();
       final term = state.snapshot?.term;
       final planned = term == null
@@ -50,7 +53,13 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
           : await widget.source.plannedActivities(term);
       if (!mounted) return false;
       setState(() {
-        _state = state;
+        // An edit made while reading is newer than what was read.
+        _state = edits == _edits
+            ? state
+            : ClassOffersState(
+                preferences: _state!.preferences,
+                snapshot: state.snapshot,
+              );
         _planned = planned;
         _loadFailed = false;
       });
@@ -86,6 +95,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   /// the saved follow list.
   Future<void> _save(OfferPreferences preferences) {
     final previous = _state!;
+    _edits += 1;
     setState(
       () => _state = ClassOffersState(
         preferences: preferences,
@@ -103,7 +113,12 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
       await widget.source.save(preferences);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _state = previous);
+      setState(
+        () => _state = ClassOffersState(
+          preferences: previous.preferences,
+          snapshot: _state!.snapshot,
+        ),
+      );
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Não foi possível salvar. Tente novamente.'),
