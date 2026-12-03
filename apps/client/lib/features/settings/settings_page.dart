@@ -214,6 +214,7 @@ class AppSettingsPage extends StatelessWidget {
     this.attendance,
     this.onAcademicAccount,
     this.onStudyPlan,
+    this.onClassOffers,
     this.campusSelection,
     this.onCampusChanged,
     this.openExternalUri,
@@ -233,6 +234,7 @@ class AppSettingsPage extends StatelessWidget {
   final Future<void> Function() onSignOut;
   final Future<void> Function()? onAcademicAccount;
   final VoidCallback? onStudyPlan;
+  final VoidCallback? onClassOffers;
   final CampusSelectionGateway? campusSelection;
   final VoidCallback? onCampusChanged;
   final Future<bool> Function(Uri uri)? openExternalUri;
@@ -348,6 +350,15 @@ class AppSettingsPage extends StatelessWidget {
                 subtitle: const Text('Matrícula e planos do SIGA'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: onStudyPlan,
+              ),
+            if (onClassOffers != null)
+              ListTile(
+                leading: const Icon(Icons.event_note_outlined),
+                key: const Key('settings-class-offers'),
+                title: const Text('Oferta de turmas'),
+                subtitle: const Text('Turmas, novidades e choques de horário'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onClassOffers,
               ),
             ListTile(
               leading: const Icon(Icons.mail_outline),
