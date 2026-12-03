@@ -343,6 +343,7 @@ class OfferRefresh:
         reports = {item["key"]: stored[item["key"]] for item in follows if item["key"] in stored}
         changes: list[dict[str, Any]] = []
         pending = failed = 0
+        rejected: UFMGReauthenticationRequired | None = None
         for index, item in enumerate(due):
             remaining = self._remaining(started)
             if index and remaining < _MIN_FETCH_SECONDS:
@@ -361,6 +362,11 @@ class OfferRefresh:
                 if not offers and old and old.get("term") == term and old.get("offers"):
                     # A published map does not go back to blank; keep the last one.
                     raise InvalidOffers("report_became_blank")
+            except UFMGReauthenticationRequired as error:
+                # What was already read is saved before asking for a new login;
+                # the remaining reports keep their last reading.
+                rejected = error
+                break
             except (OffersUnavailable, InvalidOffers) as error:
                 failed += 1
                 # Remembering the attempt moves a failing report to the back of
@@ -402,6 +408,8 @@ class OfferRefresh:
             captured_at=_iso(moment),
             update_time=update_time,
         )
+        if rejected is not None:
+            raise rejected
         status = "refreshed" if follows else "no_follows"
         _emit(
             self._telemetry,
@@ -470,7 +478,11 @@ def _changes(
                 if old.get(field) != offer.get(field)
             ]
         for kind in kinds:
-            identity = _dump([term, *_offer_key(offer), kind, offer["meetings"], offer["seats"]])
+            # The department report has no type column, so the identity omits
+            # it: the same change seen in both maps is one change.
+            identity = _dump(
+                [term, offer["code"], offer["turma"], kind, offer["meetings"], offer["seats"]]
+            )
             changes.append(
                 {
                     "id": hashlib.sha256(identity.encode()).hexdigest()[:20],

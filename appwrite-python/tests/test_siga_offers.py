@@ -414,6 +414,30 @@ def test_failed_or_blanked_reports_keep_the_last_offers() -> None:
     assert (recovered["offers"][0]["code"], "error" in recovered) == ("NEW300", False)
 
 
+def test_a_rejected_session_keeps_what_was_already_read() -> None:
+    store, reader = Store([COURSE, OTHER]), Client()
+    reader.offers["course:10008"] = [offer()]
+    reader.offers["course:02001"] = UFMGReauthenticationRequired("expired")
+
+    with pytest.raises(UFMGReauthenticationRequired):
+        refresher(store, reader).run("user", now=DECEMBER)
+
+    assert [r["key"] for r in store.snapshot()["reports"]] == ["course:10008"]
+
+
+def test_one_change_listed_by_a_course_and_a_department_map_is_recorded_once() -> None:
+    department = {"kind": "department", "code": "1008"}
+    store, reader = Store([COURSE, department]), Client()
+    refresh = refresher(store, reader)
+    refresh.run("user", now=DECEMBER)
+    reader.offers["course:10008"] = [offer()]
+    reader.offers["department:1008"] = [{**offer(), "type": ""}]
+
+    refresh.run("user", now=DECEMBER + 12 * HOUR)
+
+    assert len(store.snapshot()["changes"]) == 1
+
+
 def test_time_budget_leaves_later_reports_pending() -> None:
     ticks = itertools.count(0, 20)
     store, reader = Store([COURSE, OTHER]), Client()
