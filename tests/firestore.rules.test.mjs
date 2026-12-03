@@ -1027,6 +1027,47 @@ describe("Diário grade snapshots", () => {
   });
 });
 
+describe("class offers", () => {
+  const path = (userId, id) => `users/${userId}/classOffers/${id}`;
+  const recent = () => Timestamp.fromDate(new Date(Date.now() - 60 * 1000));
+  const documents = {
+    current: () => ({ schemaVersion: 1, capturedAt: recent(), snapshotJson: "{}" }),
+    preferences: () => ({ schemaVersion: 1, updatedAt: recent(), preferencesJson: "{}" }),
+  };
+
+  test("owner keeps one snapshot and one preferences document", async () => {
+    const db = dbFor("alice");
+    for (const [id, build] of Object.entries(documents)) {
+      await assertSucceeds(setDoc(doc(db, path("alice", id)), build()));
+      await assertSucceeds(getDoc(doc(db, path("alice", id))));
+      await assertFails(getDoc(doc(dbFor("bob"), path("alice", id))));
+      await assertFails(setDoc(doc(dbFor("bob"), path("alice", id)), build()));
+      await assertFails(setDoc(doc(anonymousDb(), path("alice", id)), build()));
+      await assertSucceeds(deleteDoc(doc(db, path("alice", id))));
+    }
+    await assertFails(setDoc(doc(db, path("alice", "other")), documents.current()));
+    await assertFails(getDocs(collection(db, "users/alice/classOffers")));
+  });
+
+  test("rejects malformed or oversized documents", async () => {
+    const db = dbFor("alice");
+    const future = Timestamp.fromDate(new Date(Date.now() + 60 * 60 * 1000));
+    const invalid = [
+      ["current", { ...documents.current(), schemaVersion: 2 }],
+      ["current", { ...documents.current(), capturedAt: future }],
+      ["current", { ...documents.current(), snapshotJson: "x".repeat(700001) }],
+      ["current", { ...documents.current(), extra: true }],
+      ["current", documents.preferences()],
+      ["preferences", { ...documents.preferences(), updatedAt: "2026-12-03" }],
+      ["preferences", { ...documents.preferences(), preferencesJson: "" }],
+      ["preferences", { ...documents.preferences(), preferencesJson: "x".repeat(50001) }],
+    ];
+    for (const [id, data] of invalid) {
+      await assertFails(setDoc(doc(db, path("alice", id)), data));
+    }
+  });
+});
+
 describe("SIGA study plan snapshot", () => {
   const path = (userId, id = "current") => `users/${userId}/studyPlan/${id}`;
   const snapshot = (overrides = {}) => ({

@@ -50,6 +50,8 @@ final class AccountErasure {
     'syncProgress/current',
     'sigaState/current',
     'studyPlan/current',
+    'classOffers/current',
+    'classOffers/preferences',
     'credentialState/ufmg_session',
     'credentialState/moodle_token',
   ];

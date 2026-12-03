@@ -153,6 +153,13 @@ from session_service import (  # noqa: E402
     InactiveAttendanceSession,
     InvalidSessionMutation,
 )
+from siga_offers import (  # noqa: E402
+    InvalidOffers,
+    OfferRefresh,
+    OfferRepository,
+    OffersUnavailable,
+    SigaOfferClient,
+)
 from siga_refresh import OnDemandSigaSync, SigaRefreshState  # noqa: E402
 from siga_refresh import max_age_days as siga_max_age_days  # noqa: E402
 from siga_study_plan import (  # noqa: E402
@@ -426,6 +433,8 @@ def _dispatch(context: Any) -> Any:
         return _ufmg_sync(context, allowed_origin)
     if path == "/v1/ufmg/sync/siga" and method == "POST":
         return _ufmg_sync(context, allowed_origin, siga_only=True)
+    if path == "/v1/offers/refresh" and method == "POST":
+        return _class_offers_refresh(context, allowed_origin)
     if path == "/v1/schedule/pendencies" and method == "GET":
         return _schedule_pendencies_list(context, allowed_origin)
     pendency_decision = re.fullmatch(r"/v1/schedule/pendencies/([^/]+)/decision", path)
@@ -1156,6 +1165,51 @@ def _ufmg_sync(context: Any, origin: str | None, *, siga_only: bool = False) -> 
             date_unmatched=dates["unmatched"],
         )
     _log(context, "ufmg_siga_sync_succeeded" if siga_only else "ufmg_sync_succeeded", **fields)
+    return _respond(context, result, origin=origin)
+
+
+def _class_offers_refresh(context: Any, origin: str | None) -> Any:
+    """Read the followed class-offer maps with the user's saved UFMG session."""
+
+    user_id, rejected = _authentication(context, origin, "/v1/offers/refresh/post")
+    if rejected is not None:
+        return rejected
+    body = context.req.body_json
+    if (
+        not isinstance(body, Mapping)
+        or not set(body) <= {"force"}
+        or not isinstance(body.get("force", False), bool)
+    ):
+        return _ufmg_session_error(context, origin, "class_offers_rejected", 400)
+    try:
+        refresh = _class_offer_refresh(
+            context.req.headers, cast(str, user_id), _request_scoped_telemetry(context)
+        )
+        result = refresh.run(cast(str, user_id), now=int(time()), force=body.get("force", False))
+    except UFMGReauthenticationRequired:
+        return _ufmg_session_error(context, origin, "ufmg_reauthentication_required", 401)
+    except OffersUnavailable as error:
+        return _ufmg_session_error(
+            context,
+            origin,
+            "class_offers_unavailable",
+            503,
+            reason=error.reason,
+            upstream_status=error.upstream_status,
+        )
+    except InvalidOffers as error:
+        return _ufmg_session_error(
+            context, origin, "class_offers_invalid", 502, reason=error.reason
+        )
+    except UFMGSessionStoreUnavailable:
+        return _ufmg_session_error(context, origin, "ufmg_session_store_unavailable", 503)
+    except FirestoreConflict:
+        return _ufmg_session_error(context, origin, "class_offers_conflict", 409)
+    except FirestoreAccessDenied:
+        return _course_error(context, origin, "course_access_denied", 403)
+    except (FirestoreUnavailable, FirestoreRequestRejected):
+        return _course_error(context, origin, "course_store_unavailable", 503)
+    _log(context, "class_offers_refresh_succeeded", **result)
     return _respond(context, result, origin=origin)
 
 
@@ -2647,6 +2701,17 @@ def _ufmg_schedule_import_service(
     )
 
 
+def _class_offer_refresh(
+    headers: dict[str, str], user_id: str, telemetry: Any = None
+) -> OfferRefresh:
+    return OfferRefresh(
+        _tracked_sessions(headers, user_id, _ufmg_session_store(headers), telemetry),
+        SigaOfferClient(telemetry=telemetry),
+        OfferRepository(_firestore(headers, user_id)),
+        telemetry=telemetry,
+    )
+
+
 def _ufmg_sync_service(headers: dict[str, str], user_id: str) -> UFMGSyncService:
     sessions = _tracked_sessions(headers, user_id, _ufmg_session_store(headers))
     enrollments = UFMGEnrollmentClient()
@@ -3284,6 +3349,7 @@ def _is_public_api_path(path: str) -> bool:
             "/v1/ufmg/sync/job",
             "/v1/ufmg/sync",
             "/v1/ufmg/sync/siga",
+            "/v1/offers/refresh",
             "/v1/calendar/official/preview",
             "/v1/calendar/official/apply",
             "/v1/schedule/pendencies",
@@ -3523,6 +3589,7 @@ def _route_name(path: str) -> str:
         "/v1/ufmg/sync/all",
         "/v1/ufmg/sync",
         "/v1/ufmg/sync/siga",
+        "/v1/offers/refresh",
         "/v1/calendar/official/preview",
         "/v1/calendar/official/apply",
         "/v1/schedule/pendencies",

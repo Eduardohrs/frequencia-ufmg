@@ -637,6 +637,29 @@ service cloud.firestore {
       allow delete: if owns(userId);
     }
 
+    // Class offers: `current` is the snapshot of the offer maps the user
+    // follows (written on the offer refresh path); `preferences` holds the
+    // follow list, alert settings, times to avoid and chosen classes.
+    match /users/{userId}/classOffers/{docId} {
+      allow get, delete: if owns(userId) && docId in ['current', 'preferences'];
+      allow create, update: if owns(userId) && docId == 'current'
+        && hasExactFields(request.resource.data, ['schemaVersion', 'capturedAt', 'snapshotJson'])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.capturedAt is timestamp
+        && request.resource.data.capturedAt <= request.time + duration.value(5, 'm')
+        && request.resource.data.snapshotJson is string
+        && request.resource.data.snapshotJson.size() > 0
+        && request.resource.data.snapshotJson.size() <= 700000;
+      allow create, update: if owns(userId) && docId == 'preferences'
+        && hasExactFields(request.resource.data, ['schemaVersion', 'updatedAt', 'preferencesJson'])
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.updatedAt <= request.time + duration.value(5, 'm')
+        && request.resource.data.preferencesJson is string
+        && request.resource.data.preferencesJson.size() > 0
+        && request.resource.data.preferencesJson.size() <= 50000;
+    }
+
     // Moodle direct-message inbox (conversation list with the latest message
     // of each), captured on the Moodle sync. One bounded JSON snapshot per
     // user; the app only reads it. Messages never go to logs.
