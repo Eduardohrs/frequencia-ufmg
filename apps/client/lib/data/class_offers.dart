@@ -463,6 +463,9 @@ final class OfferPreferences {
   );
 
   /// Changes of the wanted kinds, from followed maps, not yet marked as seen.
+  /// Whether the periodic check has anything to do.
+  bool get wantsNotifications => notifications && follows.isNotEmpty;
+
   List<OfferChange> unseen(ClassOffersSnapshot snapshot) {
     final followed = {for (final follow in follows) follow.key};
     return [

@@ -24,6 +24,13 @@ class MainActivity: FlutterActivity() {
         val proof = BackgroundLocationProof(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BackgroundLocationProof.CHANNEL)
             .setMethodCallHandler { call, result -> proof.handle(call.method, result) }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ClassOffersWatch.CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "configure" && (call.arguments as? Map<*, *>)?.get("enabled") == true) {
+                    attendancePermissions?.requestDownloadNotificationsIfNeeded("class_offers")
+                }
+                if (!ClassOffersWatch.handle(applicationContext, call, result)) result.notImplemented()
+            }
         val bridge = MaterialDownloadBridge(applicationContext)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

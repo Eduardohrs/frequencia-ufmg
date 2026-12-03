@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/class_offers.dart';
 import 'package:frequencia_ufmg/data/class_offers_source.dart';
+import 'package:frequencia_ufmg/data/class_offers_watch.dart';
 import 'package:frequencia_ufmg/data/study_plan.dart';
 import 'package:frequencia_ufmg/features/offers/class_offers_page.dart';
 
@@ -427,6 +428,35 @@ void main() {
     await _tap(tester, _key('offers-settings'));
     expect(find.textContaining('Limite de 8'), findsOneWidget);
   });
+  testWidgets('turns phone notifications off where the device offers them', (
+    tester,
+  ) async {
+    final documents = FakeOfferDocuments(
+      snapshot: snapshotJson(changes: [changeJson()]),
+      preferences: preferencesJson(),
+    );
+    final watch = _Watch();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClassOffersPage(
+          source: ClassOffersSource(
+            documents: documents,
+            gateway: FakeOffersGateway(),
+            logger: SilentLogger(),
+            watch: watch,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(watch.marked, {'c1'});
+
+    await _tap(tester, _key('offers-settings'));
+    await _tap(tester, _key('offers-notifications'));
+
+    expect(_saved(documents).notifications, isFalse);
+    expect(watch.enabled.last, isFalse);
+  });
 }
 
 Map<String, Object?> _follow(String kind, String code, String role) => {
@@ -457,4 +487,19 @@ final class _SlowReader implements StudyPlanDocumentReader {
     _waiting.add(next);
     return next.future;
   }
+}
+
+final class _Watch implements ClassOffersWatch {
+  final enabled = <bool>[];
+  final marked = <String>{};
+
+  @override
+  Future<void> configure({required bool enabled}) async =>
+      this.enabled.add(enabled);
+
+  @override
+  Future<void> markNotified(Iterable<String> ids) async => marked.addAll(ids);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }

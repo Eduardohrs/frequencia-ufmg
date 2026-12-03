@@ -2,6 +2,7 @@ import '../backend/python_backend_transport.dart';
 import '../observability/app_logger.dart';
 import '../observability/audited_operation.dart';
 import 'class_offers.dart';
+import 'class_offers_watch.dart';
 import 'study_plan.dart';
 
 /// Raw access to the two class-offer documents of one user.
@@ -32,11 +33,13 @@ final class ClassOffersSource {
     required AppLogger logger,
     Future<bool> Function()? reconnect,
     StudyPlanSource? studyPlan,
+    ClassOffersWatch? watch,
   }) : _documents = documents,
        _gateway = gateway,
        _logger = logger,
        _reconnect = reconnect,
-       _studyPlan = studyPlan;
+       _studyPlan = studyPlan,
+       _watch = watch;
 
   /// The server reads at least one report per call, and one call may be spent
   /// finding out that the UFMG session expired.
@@ -47,25 +50,65 @@ final class ClassOffersSource {
   final AppLogger _logger;
   final Future<bool> Function()? _reconnect;
   final StudyPlanSource? _studyPlan;
+  final ClassOffersWatch? _watch;
+
+  /// Whether this device can notify about new offers.
+  bool get supportsNotifications => _watch != null;
 
   Future<ClassOffersState> load() async {
     final preferences = await _documents.readPreferencesJson();
     final snapshot = await _documents.readSnapshotJson();
+    final parsed = preferences == null
+        ? const OfferPreferences()
+        : OfferPreferences.fromJson(preferences);
+    await _schedule(parsed);
     return ClassOffersState(
-      preferences: preferences == null
-          ? const OfferPreferences()
-          : OfferPreferences.fromJson(preferences),
+      preferences: parsed,
       snapshot: snapshot == null
           ? null
           : ClassOffersSnapshot.fromJson(snapshot),
     );
   }
 
-  Future<void> save(OfferPreferences preferences) => runAuditedOperation(
-    logger: _logger,
-    operation: AuditedOperation.classOffersPreferencesSave,
-    action: () => _documents.writePreferencesJson(preferences.toJson()),
+  Future<void> save(OfferPreferences preferences) async {
+    await runAuditedOperation(
+      logger: _logger,
+      operation: AuditedOperation.classOffersPreferencesSave,
+      action: () => _documents.writePreferencesJson(preferences.toJson()),
+    );
+    await _schedule(preferences);
+  }
+
+  /// Records that [state]'s news were on screen, so they are not notified.
+  Future<void> markShown(ClassOffersState state) async {
+    final snapshot = state.snapshot;
+    if (snapshot == null) return;
+    await _deviceStep(
+      (watch) => watch.markNotified(
+        state.preferences.unseen(snapshot).map((change) => change.id),
+      ),
+    );
+  }
+
+  Future<void> _schedule(OfferPreferences preferences) => _deviceStep(
+    (watch) => watch.configure(enabled: preferences.wantsNotifications),
   );
+
+  /// Notifications are optional: their failures never block the offers.
+  Future<void> _deviceStep(
+    Future<void> Function(ClassOffersWatch watch) step,
+  ) async {
+    final watch = _watch;
+    if (watch == null) return;
+    try {
+      await step(watch);
+    } catch (error) {
+      await _logger.logEvent(
+        'class_offers_watch_failed',
+        parameters: {'failure': error.runtimeType.toString()},
+      );
+    }
+  }
 
   /// Asks the backend to read stale maps, logging in again with the saved
   /// UFMG password when the session expired.

@@ -81,7 +81,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
     setState(() => _refreshing = true);
     final outcome = await widget.source.refresh(force: force);
     if (!mounted) return;
-    await _reload();
+    if (await _reload()) await widget.source.markShown(_state!);
     if (!mounted) return;
     setState(() {
       _outcome = outcome;
@@ -140,6 +140,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
           preferences: state.preferences,
           catalog: state.snapshot?.catalog ?? const [],
           onChanged: _save,
+          showNotifications: widget.source.supportsNotifications,
         ),
       ),
     );
