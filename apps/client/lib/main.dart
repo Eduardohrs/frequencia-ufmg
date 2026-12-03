@@ -15,6 +15,7 @@ import 'features/ufmg/academic_sync_host.dart';
 import 'data/first_checkpoint.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +39,7 @@ import 'data/cached_academic_overview_repository.dart';
 import 'data/firebase_current_user.dart';
 import 'data/firebase_course_repository.dart';
 import 'data/class_offers_source.dart';
+import 'data/class_offers_watch.dart';
 import 'data/firebase_class_offers_documents.dart';
 import 'data/firebase_study_plan_reader.dart';
 import 'data/firestore_configuration.dart';
@@ -183,22 +185,13 @@ Future<void> main() async {
       // coverage:ignore-end
       // coverage:ignore-start
       classOffersSourceFactory: backend is BackendClassOffersGateway
-          ? (userId) => ClassOffersSource(
-              documents: FirebaseClassOffersDocuments(
-                FirebaseFirestore.instance,
-                userId,
-              ),
-              gateway: backend as BackendClassOffersGateway,
-              logger: logger,
-              reconnect: backend is BackendUFMGSessionGateway
-                  ? silentUfmgReconnector(
-                      backend as BackendUFMGSessionGateway,
-                      logger,
-                    )
+          ? (userId) => createClassOffersSource(
+              userId,
+              backend!,
+              logger,
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+                  ? DeviceClassOffersWatch(userId, SharedPreferencesAsync())
                   : null,
-              studyPlan: StudyPlanSource(
-                FirebaseStudyPlanReader(FirebaseFirestore.instance, userId),
-              ),
             )
           : null,
       // coverage:ignore-end
@@ -253,6 +246,52 @@ Future<void> main() async {
   );
   await logger.logEvent('app_started');
 }
+
+// coverage:ignore-start
+// Composes the Firebase plugins; the pieces are tested with fakes.
+ClassOffersSource createClassOffersSource(
+  String userId,
+  BackendIdentityVerifier backend,
+  AppLogger logger,
+  ClassOffersWatch? watch,
+) => ClassOffersSource(
+  documents: FirebaseClassOffersDocuments(FirebaseFirestore.instance, userId),
+  gateway: backend as BackendClassOffersGateway,
+  logger: logger,
+  reconnect: backend is BackendUFMGSessionGateway
+      ? silentUfmgReconnector(backend as BackendUFMGSessionGateway, logger)
+      : null,
+  studyPlan: StudyPlanSource(
+    FirebaseStudyPlanReader(FirebaseFirestore.instance, userId),
+  ),
+  watch: watch,
+);
+
+/// Entrypoint of the headless engine the Android class-offers worker starts.
+@pragma('vm:entry-point')
+Future<void> classOffersBackground() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  AppLogger logger() => ResilientAppLogger(appLoggerFactory());
+  await runClassOffersBackground(
+    logger: logger,
+    build: (userId) async {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+      final user = await FirebaseAuth.instance.authStateChanges().first;
+      final backend = backendIdentityVerifierFactory();
+      if (user?.uid != userId || backend is! BackendClassOffersGateway) {
+        return null;
+      }
+      final watch = DeviceClassOffersWatch(userId, SharedPreferencesAsync());
+      return (
+        createClassOffersSource(userId, backend!, logger(), watch),
+        watch,
+      );
+    },
+  );
+}
+// coverage:ignore-end
 
 class FrequenciaUFMGApp extends StatelessWidget {
   const FrequenciaUFMGApp({

@@ -13,6 +13,7 @@ class MainActivity: FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         acceptCheckpointNotice(intent)
         acceptMaterialNotice(intent)
+        ClassOffersWatch.opened(applicationContext, intent)
         deliveryEvents = CheckpointDeliveryEvents(applicationContext)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, CheckpointDeliveryEvents.CHANNEL).setStreamHandler(deliveryEvents)
         attendancePermissions = AttendancePermissionsBridge(this)
@@ -24,6 +25,13 @@ class MainActivity: FlutterActivity() {
         val proof = BackgroundLocationProof(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BackgroundLocationProof.CHANNEL)
             .setMethodCallHandler { call, result -> proof.handle(call.method, result) }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ClassOffersWatch.CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "configure" && (call.arguments as? Map<*, *>)?.get("enabled") == true) {
+                    attendancePermissions?.requestDownloadNotificationsIfNeeded("class_offers")
+                }
+                if (!ClassOffersWatch.handle(applicationContext, call, result)) result.notImplemented()
+            }
         val bridge = MaterialDownloadBridge(applicationContext)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -40,6 +48,7 @@ class MainActivity: FlutterActivity() {
         super.onNewIntent(intent)
         acceptCheckpointNotice(intent)
         acceptMaterialNotice(intent)
+        ClassOffersWatch.opened(applicationContext, intent)
     }
     private fun acceptMaterialNotice(intent: Intent?) {
         try { MaterialDownloadNotifications.opened(applicationContext, intent) }

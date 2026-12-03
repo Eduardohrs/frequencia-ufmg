@@ -52,6 +52,7 @@ import 'package:frequencia_ufmg/features/attendance/attendance_page.dart';
 import 'package:frequencia_ufmg/observability/app_logger.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:frequencia_ufmg/data/class_offers_source.dart';
+import 'package:frequencia_ufmg/data/class_offers_watch.dart';
 
 import 'helpers/class_offers_fixture.dart';
 
@@ -4658,6 +4659,47 @@ void main() {
     expect(find.byKey(const Key('ufmg-username')), findsOneWidget);
   });
 
+  testWidgets('opens class offers after a tapped notification', (tester) async {
+    final watch = _TappedOffers();
+    await tester.pumpWidget(
+      _NavigationApp(
+        builder: (context, child) => AcademicSyncHost(child: child!),
+        home: CoursePage(
+          repository: _FakeCourseRepository(),
+          meetingRepository: _FakeMeetingRepository(),
+          sessionRepository: _FakeSessionRepository(),
+          user: user,
+          logger: _RecordingAppLogger(),
+          onSignOut: () async {},
+          classOffersSource: ClassOffersSource(
+            documents: FakeOfferDocuments(),
+            gateway: FakeOffersGateway(),
+            logger: SilentLogger(),
+            watch: watch,
+          ),
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Oferta de turmas'), findsNothing);
+
+    watch.tapped = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Oferta de turmas'), findsOneWidget);
+    // Another tap while the screen is open does not stack a second one.
+    watch.tapped = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Oferta de turmas'), findsNothing);
+  });
+
   for (final persistent in [false, true]) {
     testWidgets(
       'returns synchronized academic sources to their app sections persistent=$persistent',
@@ -7920,4 +7962,24 @@ final class _SavedVault implements UfmgCredentialVault {
 
   @override
   Future<void> forget() async {}
+}
+
+final class _TappedOffers implements ClassOffersWatch {
+  bool tapped = false;
+
+  @override
+  Future<bool> takeOpenRequest() async {
+    final requested = tapped;
+    tapped = false;
+    return requested;
+  }
+
+  @override
+  Future<void> configure({required bool enabled}) async {}
+
+  @override
+  Future<void> markNotified(Iterable<String> ids) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }

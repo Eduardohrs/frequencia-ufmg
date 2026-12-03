@@ -40,7 +40,10 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
   }
 
   Future<void> _open() async {
-    if (await _reload()) await _refresh();
+    if (!await _reload()) return;
+    // What is on screen counts as told, even if the page closes mid-refresh.
+    await widget.source.markShown(_state!);
+    await _refresh();
   }
 
   Future<bool> _reload() async {
@@ -81,7 +84,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
     setState(() => _refreshing = true);
     final outcome = await widget.source.refresh(force: force);
     if (!mounted) return;
-    await _reload();
+    if (await _reload()) await widget.source.markShown(_state!);
     if (!mounted) return;
     setState(() {
       _outcome = outcome;
@@ -140,6 +143,7 @@ class _ClassOffersPageState extends State<ClassOffersPage> {
           preferences: state.preferences,
           catalog: state.snapshot?.catalog ?? const [],
           onChanged: _save,
+          showNotifications: widget.source.supportsNotifications,
         ),
       ),
     );

@@ -19,12 +19,16 @@ class ClassOffersSettingsPage extends StatefulWidget {
     required this.preferences,
     required this.catalog,
     required this.onChanged,
+    this.showNotifications = false,
     super.key,
   });
 
   final OfferPreferences preferences;
   final List<OfferCatalogEntry> catalog;
   final Future<void> Function(OfferPreferences preferences) onChanged;
+
+  /// Only devices that can run the periodic check offer the switch.
+  final bool showNotifications;
 
   @override
   State<ClassOffersSettingsPage> createState() =>
@@ -160,6 +164,21 @@ class _ClassOffersSettingsPageState extends State<ClassOffersSettingsPage> {
                     label: const Text('Seguir curso ou departamento'),
                   ),
                 ),
+              if (widget.showNotifications) ...[
+                heading('Notificações'),
+                SwitchListTile(
+                  key: const Key('offers-notifications'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Avisar no celular'),
+                  subtitle: const Text(
+                    'Verifica cerca de duas vezes por dia. Precisa da senha '
+                    'UFMG salva neste aparelho; o Android pode atrasar.',
+                  ),
+                  value: _preferences.notifications,
+                  onChanged: (value) =>
+                      _change(_preferences.copyWith(notifications: value)),
+                ),
+              ],
               heading('Avisar sobre'),
               for (final entry in _alertLabels.entries)
                 SwitchListTile(
