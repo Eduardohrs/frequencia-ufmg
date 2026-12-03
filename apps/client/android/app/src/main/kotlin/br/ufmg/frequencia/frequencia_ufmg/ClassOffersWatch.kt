@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,9 +26,30 @@ object ClassOffersWatch {
     const val ACCOUNT = "account_id"
     private const val WORK = "class_offers_watch"
     private const val NOTIFICATIONS = "class_offers"
+    private const val ACTION_OPEN = "br.ufmg.frequencia.frequencia_ufmg.OPEN_CLASS_OFFERS"
+    private const val OPEN_TOKEN = "open_token"
 
-    /** Handles the call shared by the app and the background engine. */
+    private fun state(context: Context) = context.getSharedPreferences(NOTIFICATIONS, 0)
+
+    /** Remembers a tapped notification until the signed-in app asks for it. */
+    fun opened(context: Context, intent: Intent?) {
+        if (intent?.action != ACTION_OPEN) return
+        val account = intent.getStringExtra(ACCOUNT) ?: return
+        val token = intent.getStringExtra(OPEN_TOKEN) ?: return
+        // Activity recreation redelivers the same intent: open once per notice.
+        if (state(context).getString(OPEN_TOKEN, "") == token) return
+        state(context).edit().putString(OPEN_TOKEN, token).putString(ACCOUNT, account).apply()
+    }
+
+    /** Handles the calls shared by the app and the background engine. */
     fun handle(context: Context, call: MethodCall, result: MethodChannel.Result): Boolean {
+        if (call.method == "takeOpen") {
+            val requested = state(context).getString(ACCOUNT, null)
+            val matches = requested != null && requested == call.argument<String>("userId")
+            if (matches) state(context).edit().remove(ACCOUNT).apply()
+            result.success(matches)
+            return true
+        }
         if (call.method != "configure") return false
         val account = call.argument<String>("userId")
         val enabled = call.argument<Boolean>("enabled")
@@ -57,26 +79,31 @@ object ClassOffersWatch {
     }
 
     /** Returns false when Android does not let the app notify. */
-    fun notify(context: Context, title: String, body: String): Boolean {
+    fun notify(context: Context, account: String, title: String, body: String): Boolean {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT >= 26) {
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            val system = context.getSystemService(NotificationManager::class.java)
+            system.createNotificationChannel(
                 NotificationChannel(NOTIFICATIONS, "Oferta de turmas", NotificationManager.IMPORTANCE_DEFAULT),
             )
+            // Posting to a blocked channel fails silently.
+            if (system.getNotificationChannel(NOTIFICATIONS)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         }
-        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val open = Intent(context, MainActivity::class.java)
+            .setAction(ACTION_OPEN)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(ACCOUNT, account)
+            .putExtra(OPEN_TOKEN, java.util.UUID.randomUUID().toString())
         val builder = NotificationCompat.Builder(context, NOTIFICATIONS)
             .setSmallIcon(context.applicationInfo.icon)
             .setContentTitle(title)
             .setContentText(body.lineSequence().first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-        if (open != null) {
-            builder.setContentIntent(
-                PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
-            )
-        }
+        builder.setContentIntent(
+            PendingIntent.getActivity(context, title.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
+        )
         return try {
             manager.notify(title.hashCode(), builder.build())
             true
@@ -107,6 +134,7 @@ class ClassOffersWorker(context: Context, params: WorkerParameters) : Worker(con
                             "notify" -> {
                                 val posted = ClassOffersWatch.notify(
                                     applicationContext,
+                                    account,
                                     call.argument<String>("title").orEmpty(),
                                     call.argument<String>("body").orEmpty(),
                                 )
@@ -128,8 +156,10 @@ class ClassOffersWorker(context: Context, params: WorkerParameters) : Worker(con
                 finished.countDown()
             }
         }
+        // A silent login plus one slow call per followed map can take over five
+        // minutes; WorkManager stops a worker at ten.
         val completed = try {
-            finished.await(3, TimeUnit.MINUTES)
+            finished.await(8, TimeUnit.MINUTES)
         } catch (_: InterruptedException) {
             false
         }

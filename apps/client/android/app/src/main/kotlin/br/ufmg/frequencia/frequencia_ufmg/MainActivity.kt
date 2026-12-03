@@ -13,6 +13,7 @@ class MainActivity: FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         acceptCheckpointNotice(intent)
         acceptMaterialNotice(intent)
+        ClassOffersWatch.opened(applicationContext, intent)
         deliveryEvents = CheckpointDeliveryEvents(applicationContext)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, CheckpointDeliveryEvents.CHANNEL).setStreamHandler(deliveryEvents)
         attendancePermissions = AttendancePermissionsBridge(this)
@@ -47,6 +48,7 @@ class MainActivity: FlutterActivity() {
         super.onNewIntent(intent)
         acceptCheckpointNotice(intent)
         acceptMaterialNotice(intent)
+        ClassOffersWatch.opened(applicationContext, intent)
     }
     private fun acceptMaterialNotice(intent: Intent?) {
         try { MaterialDownloadNotifications.opened(applicationContext, intent) }

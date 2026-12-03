@@ -79,6 +79,15 @@ final class ClassOffersSource {
     await _schedule(preferences);
   }
 
+  /// Whether a tapped notification asked for the offers screen; true once.
+  Future<bool> takeOpenRequest() async {
+    var requested = false;
+    await _deviceStep((watch) async {
+      requested = await watch.takeOpenRequest();
+    });
+    return requested;
+  }
+
   /// Records that [state]'s news were on screen, so they are not notified.
   Future<void> markShown(ClassOffersState state) async {
     final snapshot = state.snapshot;

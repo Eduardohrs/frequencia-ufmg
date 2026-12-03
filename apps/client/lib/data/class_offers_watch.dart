@@ -12,6 +12,9 @@ abstract interface class ClassOffersWatch {
   /// Schedules or cancels the periodic check.
   Future<void> configure({required bool enabled});
 
+  /// Whether a tapped notification asked for the offers screen; true once.
+  Future<bool> takeOpenRequest();
+
   Future<Set<String>> notified();
 
   Future<void> markNotified(Iterable<String> ids);
@@ -36,6 +39,13 @@ final class DeviceClassOffersWatch implements ClassOffersWatch {
   @override
   Future<void> configure({required bool enabled}) => classOffersChannel
       .invokeMethod('configure', {'userId': userId, 'enabled': enabled});
+
+  @override
+  Future<bool> takeOpenRequest() async =>
+      await classOffersChannel.invokeMethod<bool>('takeOpen', {
+        'userId': userId,
+      }) ??
+      false;
 
   @override
   Future<Set<String>> notified() async => {

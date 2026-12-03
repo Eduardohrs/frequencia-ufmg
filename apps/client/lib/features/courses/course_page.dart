@@ -285,6 +285,9 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_openRequestedClassOffers());
+    }
     _deliveryActive = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.paused) {
       // Keep the sync controller and its Firestore watch alive across the
@@ -436,6 +439,7 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
       );
     }
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_openRequestedClassOffers());
     _lastLocalDay = _localDay(widget.now());
     _dayWatchTimer = Timer.periodic(
       const Duration(minutes: 1),
@@ -1387,6 +1391,35 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
     );
   }
 
+  bool _classOffersShown = false;
+
+  /// Opens the offers screen after a tap on one of its notifications.
+  Future<void> _openRequestedClassOffers() async {
+    final requested = await widget.classOffersSource?.takeOpenRequest();
+    if (requested == true && mounted && !_classOffersShown) {
+      await _openClassOffers();
+    }
+  }
+
+  Future<void> _openClassOffers() async {
+    _classOffersShown = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          settings: const RouteSettings(name: 'class_offers'),
+          builder: (_) => ClassOffersPage(
+            source: widget.classOffersSource!,
+            onConnectUfmg: widget.ufmgSessionGateway == null
+                ? null
+                : _openUFMGConnection,
+          ),
+        ),
+      );
+    } finally {
+      _classOffersShown = false;
+    }
+  }
+
   Future<void> _openUFMGConnection({bool reviewResult = false}) async {
     final gateway = widget.ufmgSessionGateway;
     if (gateway == null) return;
@@ -1482,20 +1515,9 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
             ),
             null => null,
           },
-          onClassOffers: switch (widget.classOffersSource) {
-            final source? => () => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                settings: const RouteSettings(name: 'class_offers'),
-                builder: (_) => ClassOffersPage(
-                  source: source,
-                  onConnectUfmg: widget.ufmgSessionGateway == null
-                      ? null
-                      : _openUFMGConnection,
-                ),
-              ),
-            ),
-            null => null,
-          },
+          onClassOffers: widget.classOffersSource == null
+              ? null
+              : _openClassOffers,
           portability: UserDataPortability(
             // Direct Firestore writes: the course API only creates courses for
             // the current or next term, but a backup may hold older ones.

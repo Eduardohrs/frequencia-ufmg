@@ -80,6 +80,28 @@ void main() {
     );
   });
 
+  test('asks the device once for a tapped notification', () async {
+    var tapped = true;
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      classOffersChannel,
+      (call) async {
+        if (call.method != 'takeOpen') return null;
+        final answer = tapped;
+        tapped = false;
+        return answer;
+      },
+    );
+    final source = _source(FakeOfferDocuments(), device());
+
+    expect(await source.takeOpenRequest(), isTrue);
+    expect(await source.takeOpenRequest(), isFalse);
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      classOffersChannel,
+      (_) async => null,
+    );
+    expect(await source.takeOpenRequest(), isFalse);
+  });
+
   test('notifies each wanted change once', () async {
     final documents = _documents(changes: 8);
     final watch = device();

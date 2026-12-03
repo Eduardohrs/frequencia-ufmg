@@ -498,6 +498,9 @@ final class _Watch implements ClassOffersWatch {
       this.enabled.add(enabled);
 
   @override
+  Future<bool> takeOpenRequest() async => false;
+
+  @override
   Future<void> markNotified(Iterable<String> ids) async => marked.addAll(ids);
 
   @override
