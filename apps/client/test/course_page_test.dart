@@ -3626,6 +3626,7 @@ void main() {
       'pending-center-attendance-course-1-pending-class',
     );
     expect(find.byKey(attendanceKey), findsOneWidget);
+    expect(find.text('Nenhum e-mail não lido'), findsOneWidget);
     expect(
       find.byKey(const Key('pending-center-schedule-schedule-pending')),
       findsOneWidget,
@@ -7768,9 +7769,16 @@ class _UFMGGateway implements BackendUFMGSessionGateway {
 }
 
 final class _ScheduleUFMGGateway extends _UFMGGateway
-    implements BackendSchedulePendencyGateway {
+    implements BackendSchedulePendencyGateway, BackendUfmgMailGateway {
   _ScheduleUFMGGateway(this.items);
   final List<PythonSchedulePendency> items;
+
+  @override
+  Future<PythonUfmgMailInbox> readUfmgMailInbox() async =>
+      const PythonUfmgMailInbox(messages: [], unreadCount: 0);
+
+  @override
+  Future<String> readUfmgMailMessage(String id) async => '';
 
   @override
   Future<List<PythonSchedulePendency>> listSchedulePendencies() async => items;

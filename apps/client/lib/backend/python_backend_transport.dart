@@ -145,6 +145,44 @@ abstract interface class BackendUFMGSessionGateway {
   Future<PythonUFMGSigaSyncResult> syncSiga();
 }
 
+/// The UFMG inbox, read on demand with the saved MinhaUFMG session. The
+/// backend stores nothing and never marks a message as read.
+abstract interface class BackendUfmgMailGateway {
+  Future<PythonUfmgMailInbox> readUfmgMailInbox();
+
+  /// The message text (HTML already turned into plain text).
+  Future<String> readUfmgMailMessage(String id);
+}
+
+final class PythonUfmgMailMessage {
+  const PythonUfmgMailMessage({
+    required this.id,
+    required this.sender,
+    required this.subject,
+    required this.receivedAt,
+    required this.unread,
+  });
+
+  final String id;
+  final String sender;
+  final String subject;
+  final DateTime? receivedAt;
+  final bool unread;
+}
+
+final class PythonUfmgMailInbox {
+  const PythonUfmgMailInbox({
+    required this.messages,
+    required this.unreadCount,
+  });
+
+  /// Newest first.
+  final List<PythonUfmgMailMessage> messages;
+  final int unreadCount;
+}
+
+final _ufmgMailId = RegExp(r'^[0-9A-F]{32}$');
+
 abstract interface class BackendClassOffersGateway {
   /// Reads stale followed offer maps; returns how many still need a call.
   Future<int> refreshClassOffers({bool force = false});
@@ -1845,6 +1883,7 @@ final class PythonBackendTransport
         BackendScheduleGateway,
         BackendSessionGateway,
         BackendUFMGSessionGateway,
+        BackendUfmgMailGateway,
         BackendUnifiedAcademicSyncGateway,
         BackendOfficialCalendarGateway,
         BackendSchedulePendencyGateway,
@@ -2809,6 +2848,66 @@ final class PythonBackendTransport
         }
       }
       return result;
+    } catch (_) {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
+  }
+
+  @override
+  Future<PythonUfmgMailInbox> readUfmgMailInbox() async {
+    final response = await _authenticatedRequest(
+      path: '/v1/ufmg/mail',
+      requestTimeout: const Duration(seconds: 30),
+    );
+    try {
+      final value = jsonDecode(response.body);
+      if (value case {
+        'messages': final List<Object?> messages,
+        'unread_count': final int unreadCount,
+      } when unreadCount >= 0 && messages.length <= 100) {
+        return PythonUfmgMailInbox(
+          messages: [for (final item in messages) _ufmgMailMessage(item)],
+          unreadCount: unreadCount,
+        );
+      }
+      throw const FormatException();
+    } catch (_) {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
+  }
+
+  static PythonUfmgMailMessage _ufmgMailMessage(Object? item) {
+    if (item case {
+      'id': final String id,
+      'sender': final String sender,
+      'subject': final String subject,
+      'received_at': final String? receivedAt,
+      'unread': final bool unread,
+    } when _ufmgMailId.hasMatch(id)) {
+      return PythonUfmgMailMessage(
+        id: id,
+        sender: sender,
+        subject: subject,
+        receivedAt: receivedAt == null ? null : DateTime.parse(receivedAt),
+        unread: unread,
+      );
+    }
+    throw const FormatException();
+  }
+
+  @override
+  Future<String> readUfmgMailMessage(String id) async {
+    if (!_ufmgMailId.hasMatch(id)) {
+      throw const PythonBackendException(PythonBackendError.invalidResponse);
+    }
+    final response = await _authenticatedRequest(
+      path: '/v1/ufmg/mail/messages/$id',
+      requestTimeout: const Duration(seconds: 30),
+    );
+    try {
+      final value = jsonDecode(response.body);
+      if (value case {'text': final String text}) return text;
+      throw const FormatException();
     } catch (_) {
       throw const PythonBackendException(PythonBackendError.invalidResponse);
     }

@@ -13,6 +13,7 @@ import 'dart:convert';
 
 import '../../data/automatic_checkpoint_scheduler.dart';
 import '../../data/ufmg_credential_vault.dart';
+import '../../data/ufmg_mail.dart';
 import '../ufmg/academic_sync_host.dart';
 import '../../data/first_checkpoint.dart';
 import '../../data/material_batch_report.dart';
@@ -1777,6 +1778,16 @@ class _CoursePageState extends State<CoursePage> with WidgetsBindingObserver {
               ? null
               : _openMaterialsFromPending,
           moodleInboxRepository: widget.moodleInboxRepository,
+          ufmgMailReader: switch (widget.ufmgSessionGateway) {
+            final BackendUfmgMailGateway gateway => BackendUfmgMailReader(
+              gateway,
+              reconnect: silentUfmgReconnector(
+                widget.ufmgSessionGateway!,
+                widget.logger,
+              ),
+            ),
+            _ => null,
+          },
         ),
       ),
     );

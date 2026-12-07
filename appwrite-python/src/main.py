@@ -188,6 +188,7 @@ from ufmg_course_import import (  # noqa: E402
     UFMGEnrollmentClient,
     UFMGEnrollmentUnavailable,
 )
+from ufmg_mail import InvalidMail, MailUnavailable, UfmgMailClient  # noqa: E402
 from ufmg_official_calendar import (  # noqa: E402
     InvalidOfficialCalendar,
     OfficialCalendarClient,
@@ -435,6 +436,11 @@ def _dispatch(context: Any) -> Any:
         return _ufmg_sync(context, allowed_origin, siga_only=True)
     if path == "/v1/offers/refresh" and method == "POST":
         return _class_offers_refresh(context, allowed_origin)
+    if path == "/v1/ufmg/mail" and method == "GET":
+        return _ufmg_mail(context, allowed_origin, None)
+    mail_message = re.fullmatch(r"/v1/ufmg/mail/messages/([0-9A-F]{32})", path)
+    if mail_message and method == "GET":
+        return _ufmg_mail(context, allowed_origin, mail_message.group(1))
     if path == "/v1/schedule/pendencies" and method == "GET":
         return _schedule_pendencies_list(context, allowed_origin)
     pendency_decision = re.fullmatch(r"/v1/schedule/pendencies/([^/]+)/decision", path)
@@ -1166,6 +1172,58 @@ def _ufmg_sync(context: Any, origin: str | None, *, siga_only: bool = False) -> 
         )
     _log(context, "ufmg_siga_sync_succeeded" if siga_only else "ufmg_sync_succeeded", **fields)
     return _respond(context, result, origin=origin)
+
+
+def _ufmg_mail(context: Any, origin: str | None, message_id: str | None) -> Any:
+    """Read the UFMG inbox (or one message) with the user's saved UFMG session.
+
+    Read-only and stateless: nothing read is stored, logged or marked as read.
+    """
+
+    route = "/v1/ufmg/mail" if message_id is None else "/v1/ufmg/mail/messages"
+    user_id, rejected = _authentication(context, origin, route)
+    if rejected is not None:
+        return rejected
+    telemetry = _request_scoped_telemetry(context)
+    try:
+        session = _ufmg_session_store(context.req.headers).load(cast(str, user_id), now=int(time()))
+        if session is None:
+            raise UFMGReauthenticationRequired("no UFMG session")
+        client = _ufmg_mail_client(telemetry)
+        if message_id is None:
+            result = client.inbox(session.token, timeout=_UFMG_MAIL_TIMEOUT)
+            _log(
+                context,
+                "ufmg_mail_inbox_succeeded",
+                messages=len(result["messages"]),
+                unread=result["unread_count"],
+            )
+            return _respond(context, result, origin=origin)
+        text = client.message_text(session.token, message_id, timeout=_UFMG_MAIL_TIMEOUT)
+    except UFMGReauthenticationRequired:
+        return _ufmg_session_error(context, origin, "ufmg_reauthentication_required", 401)
+    except UFMGSessionStoreUnavailable:
+        return _ufmg_session_error(context, origin, "ufmg_session_store_unavailable", 503)
+    except MailUnavailable as error:
+        return _ufmg_session_error(
+            context,
+            origin,
+            "ufmg_mail_unavailable",
+            503,
+            reason=error.reason,
+            upstream_status=error.upstream_status,
+        )
+    except InvalidMail as error:
+        return _ufmg_session_error(context, origin, "ufmg_mail_invalid", 502, reason=error.reason)
+    _log(context, "ufmg_mail_message_succeeded", characters=len(text))
+    return _respond(context, {"text": text}, origin=origin)
+
+
+_UFMG_MAIL_TIMEOUT = 12.0
+
+
+def _ufmg_mail_client(telemetry: Any) -> UfmgMailClient:
+    return UfmgMailClient(telemetry=telemetry)
 
 
 def _class_offers_refresh(context: Any, origin: str | None) -> Any:
@@ -3350,6 +3408,7 @@ def _is_public_api_path(path: str) -> bool:
             "/v1/ufmg/sync",
             "/v1/ufmg/sync/siga",
             "/v1/offers/refresh",
+            "/v1/ufmg/mail",
             "/v1/calendar/official/preview",
             "/v1/calendar/official/apply",
             "/v1/schedule/pendencies",
@@ -3358,6 +3417,7 @@ def _is_public_api_path(path: str) -> bool:
         or path.startswith("/v1/courses/")
         or re.fullmatch(r"/v1/schedule/pendencies/[^/]+/decision", path) is not None
         or re.fullmatch(r"/v1/registration/drafts/[^/]+", path) is not None
+        or re.fullmatch(r"/v1/ufmg/mail/messages/[0-9A-F]{32}", path) is not None
     )
 
 
@@ -3590,12 +3650,15 @@ def _route_name(path: str) -> str:
         "/v1/ufmg/sync",
         "/v1/ufmg/sync/siga",
         "/v1/offers/refresh",
+        "/v1/ufmg/mail",
         "/v1/calendar/official/preview",
         "/v1/calendar/official/apply",
         "/v1/schedule/pendencies",
         "/v1/registration/drafts",
     }:
         return path
+    if re.fullmatch(r"/v1/ufmg/mail/messages/[0-9A-F]{32}", path):
+        return "/v1/ufmg/mail/messages/:message_id"
     if re.fullmatch(r"/v1/schedule/pendencies/[^/]+/decision", path):
         return "/v1/schedule/pendencies/:pendency_id/decision"
     if re.fullmatch(r"/v1/registration/drafts/[^/]+", path):

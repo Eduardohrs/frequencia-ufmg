@@ -7,6 +7,7 @@ import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:frequencia_ufmg/backend/python_backend_transport.dart';
 import 'package:frequencia_ufmg/data/academic_records.dart';
 import 'package:frequencia_ufmg/data/moodle_inbox_snapshot.dart';
+import 'package:frequencia_ufmg/data/ufmg_mail.dart';
 import 'package:frequencia_ufmg/domain/attendance.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_center_page.dart';
 import 'package:frequencia_ufmg/features/notifications/pending_material_failures.dart';
@@ -57,6 +58,7 @@ void main() {
   _materialTests();
   _attendanceGroupTests();
   _inboxTests();
+  _ufmgMailTests();
 
   testWidgets('routes pending attendance and an upcoming activity', (
     tester,
@@ -1296,4 +1298,116 @@ void _attendanceGroupTests() {
     expect(groups.map((group) => group.course.id), ['course-2', 'course-1']);
     expect(groups.first.items.map((item) => item.session.id), ['b1', 'b2']);
   });
+}
+
+void _ufmgMailTests() {
+  Widget page(UfmgMailReader reader) => MaterialApp(
+    home: PendingCenterPage(
+      courses: const [],
+      sessionsByCourse: const {},
+      datesByCourse: const {},
+      now: () => _now,
+      logger: _Logger(),
+      onOpenAttendance: (_, _) async {},
+      onOpenDate: (_, _) async {},
+      onOpenCalendar: () async {},
+      onOpenSyncIssue: () async {},
+      onReviewSchedules: (_) async {},
+      ufmgMailReader: reader,
+    ),
+  );
+
+  String subtitle(WidgetTester tester) {
+    final tile = tester.widget<ListTile>(
+      find.descendant(
+        of: find.byKey(const Key('pending-center-ufmg-mail')),
+        matching: find.byType(ListTile),
+      ),
+    );
+    return (tile.subtitle! as Text).data!;
+  }
+
+  UfmgMailResult unread(int count) => UfmgMailLoaded(
+    UfmgMailbox(
+      messages: [
+        for (var uid = 1; uid <= count; uid++)
+          UfmgMailMessage(
+            id: '$uid'.padLeft(32, '0'),
+            sender: 'DRCA',
+            subject: 'Aviso $uid',
+            receivedAt: null,
+            unread: true,
+          ),
+      ],
+      unreadCount: count,
+    ),
+  );
+
+  testWidgets('Avisos opens the UFMG inbox with the unread total', (
+    tester,
+  ) async {
+    final pending = Completer<UfmgMailResult>();
+    final reader = _MailReader([pending, unread(2), unread(0)]);
+    await tester.pumpWidget(page(reader));
+    await tester.pump();
+    expect(subtitle(tester), 'Caixa de entrada da UFMG');
+
+    pending.complete(unread(2));
+    await tester.pumpAndSettle();
+    expect(subtitle(tester), '2 e-mails não lidos');
+    expect(find.text('Tudo em dia.'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('pending-center-ufmg-mail')));
+    await tester.pumpAndSettle();
+    expect(find.text('Aviso 2'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(subtitle(tester), 'Nenhum e-mail não lido');
+    expect(find.text('Tudo em dia.'), findsOneWidget);
+  });
+
+  testWidgets('Avisos explains each UFMG inbox state', (tester) async {
+    final cases = {
+      unread(1): '1 e-mail não lido',
+      const UfmgMailFailed(UfmgMailProblem.notConnected):
+          'Conecte a conta UFMG',
+      const UfmgMailFailed(UfmgMailProblem.unavailable): 'Indisponível agora',
+    };
+    for (final MapEntry(key: result, value: text) in cases.entries) {
+      await tester.pumpWidget(page(_MailReader([result])));
+      await tester.pumpAndSettle();
+      expect(subtitle(tester), text);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a mail read finishing after closing Avisos is ignored', (
+    tester,
+  ) async {
+    final pending = Completer<UfmgMailResult>();
+    await tester.pumpWidget(page(_MailReader([pending])));
+    await tester.pumpWidget(const SizedBox());
+    pending.complete(unread(0));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+}
+
+final class _MailReader implements UfmgMailReader {
+  _MailReader(this._results);
+
+  final List<Object> _results;
+
+  @override
+  Future<UfmgMailResult> readInbox() async {
+    final next = _results.length > 1 ? _results.removeAt(0) : _results.first;
+    return switch (next) {
+      Completer<UfmgMailResult>(:final future) => future,
+      final UfmgMailResult result => result,
+      _ => throw StateError('unexpected'),
+    };
+  }
+
+  @override
+  Future<String?> readBody(String id) async => null;
 }
