@@ -9,11 +9,13 @@ import '../../data/academic_records.dart';
 import '../../data/calendar_status.dart';
 import '../../data/failure_reason.dart';
 import '../../data/moodle_inbox_snapshot.dart';
+import '../../data/ufmg_mail.dart';
 import '../../design/app_feedback.dart';
 import '../../design/adaptive_app_shell.dart';
 import '../../observability/app_logger.dart';
 import '../ufmg/academic_sync_feedback.dart';
 import 'moodle_inbox_page.dart';
+import 'ufmg_mail_page.dart';
 import 'pending_material_failures.dart';
 
 typedef PendingAttendanceItem = ({CourseRecord course, SessionRecord session});
@@ -88,6 +90,7 @@ class PendingCenterPage extends StatefulWidget {
     this.loadMaterialFailures,
     this.onOpenMaterials,
     this.moodleInboxRepository,
+    this.ufmgMailReader,
     super.key,
   });
 
@@ -122,6 +125,9 @@ class PendingCenterPage extends StatefulWidget {
   /// entry entirely.
   final MoodleInboxRepository? moodleInboxRepository;
 
+  /// The UFMG inbox; `null` hides the "E-mail UFMG" entry.
+  final UfmgMailReader? ufmgMailReader;
+
   @override
   State<PendingCenterPage> createState() => _PendingCenterPageState();
 }
@@ -146,6 +152,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   Set<String> _failedSessionCourses = const {};
   late bool _sessionsLoaded = !widget.loadSessionsOnOpen;
   MoodleInboxSnapshot? _inbox;
+  UfmgMailResult? _mail;
   bool _inboxLoaded = false;
   bool _showAllAttendance = false;
 
@@ -153,6 +160,7 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
   void initState() {
     super.initState();
     unawaited(_loadInbox());
+    unawaited(_loadMail());
     unawaited(_loadSchedules());
     unawaited(_loadMaterialFailures());
     if (widget.loadSessionsOnOpen) unawaited(_refreshSessions());
@@ -189,6 +197,41 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
       // the entry stays without a count.
     }
   }
+
+  Future<void> _loadMail() async {
+    final reader = widget.ufmgMailReader;
+    if (reader == null) return;
+    final mail = await reader.readInbox();
+    if (mounted) setState(() => _mail = mail);
+  }
+
+  Future<void> _openMail(UfmgMailReader reader) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'ufmg_mail'),
+        builder: (_) => UfmgMailPage(reader: reader),
+      ),
+    );
+    if (mounted) await _loadMail();
+  }
+
+  int get _unreadMail => switch (_mail) {
+    UfmgMailLoaded(:final mailbox) => mailbox.unreadCount,
+    _ => 0,
+  };
+
+  String _mailDescription() => switch (_mail) {
+    null => 'Caixa de entrada da UFMG',
+    UfmgMailFailed(:final problem) => switch (problem) {
+      UfmgMailProblem.notConnected => 'Conecte a conta UFMG',
+      UfmgMailProblem.unavailable => 'Indisponível agora',
+    },
+    UfmgMailLoaded(:final mailbox) => switch (mailbox.unreadCount) {
+      0 => 'Nenhum e-mail não lido',
+      1 => '1 e-mail não lido',
+      final count => '$count e-mails não lidos',
+    },
+  };
 
   Future<void> _openInbox(MoodleInboxRepository repository) async {
     await Navigator.of(context).push<void>(
@@ -583,9 +626,12 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
         _scheduleLoadFailed ||
         _sessionsLoadFailed ||
         _unavailableDateCourses.isNotEmpty ||
-        (_inbox?.unreadCount ?? 0) > 0;
+        (_inbox?.unreadCount ?? 0) > 0 ||
+        _unreadMail > 0;
     final inboxRepository = widget.moodleInboxRepository;
     final unreadMessages = _inbox?.unreadCount ?? 0;
+    final mailReader = widget.ufmgMailReader;
+    final unreadMail = _unreadMail;
     return AdaptiveAppShell(
       externalNavigation: true,
       title: 'Avisos',
@@ -670,6 +716,23 @@ class _PendingCenterPageState extends State<PendingCenterPage> {
             _SectionTitle('Arquivos'),
             for (final group in materialGroups)
               _materialGroupCard(group.courseId, group.files),
+          ],
+          if (mailReader != null) ...[
+            _SectionTitle('E-mail UFMG'),
+            Card(
+              key: const Key('pending-center-ufmg-mail'),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: unreadMail > 0,
+                  label: Text('$unreadMail'),
+                  child: const Icon(Icons.mail_outline),
+                ),
+                title: const Text('E-mail UFMG'),
+                subtitle: Text(_mailDescription()),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => unawaited(_openMail(mailReader)),
+              ),
+            ),
           ],
           if (inboxRepository != null) ...[
             _SectionTitle('Moodle'),
