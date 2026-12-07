@@ -80,18 +80,7 @@ final class BackendUfmgMailReader implements UfmgMailReader {
   @override
   Future<UfmgMailResult> readInbox() async {
     try {
-      PythonUfmgMailInbox inbox;
-      try {
-        inbox = await gateway.readUfmgMailInbox();
-      } on PythonBackendException catch (failure) {
-        final retry = reconnect;
-        if (failure.code != PythonBackendError.ufmgReauthenticationRequired ||
-            retry == null ||
-            !await retry()) {
-          rethrow;
-        }
-        inbox = await gateway.readUfmgMailInbox();
-      }
+      final inbox = await _renewingOnce(gateway.readUfmgMailInbox);
       return UfmgMailLoaded(
         UfmgMailbox(
           messages: [
@@ -121,9 +110,25 @@ final class BackendUfmgMailReader implements UfmgMailReader {
   @override
   Future<String?> readBody(String id) async {
     try {
-      return await gateway.readUfmgMailMessage(id);
+      return await _renewingOnce(() => gateway.readUfmgMailMessage(id));
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Runs [read]; when UFMG expired the session, renews it once with the
+  /// saved password and reads again.
+  Future<T> _renewingOnce<T>(Future<T> Function() read) async {
+    try {
+      return await read();
+    } on PythonBackendException catch (failure) {
+      final retry = reconnect;
+      if (failure.code != PythonBackendError.ufmgReauthenticationRequired ||
+          retry == null ||
+          !await retry()) {
+        rethrow;
+      }
+      return read();
     }
   }
 }

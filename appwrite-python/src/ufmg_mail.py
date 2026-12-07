@@ -11,8 +11,9 @@ opened in the mail client, nothing marked as read):
    other password is involved. The cookie jar keeps the member's own session
    cookie across the cluster redirects.
 2. ``GET <mail>/($Inbox)?ReadViewEntries&OutputFormat=JSON&ResortDescending=4``
-   lists the inbox newest first (column 4 is the date; unsorted, position 1 is
-   the oldest). Every value is wrapped as ``{"0": value}``; per entry
+   (pages of ``Start``/``Count``) lists the inbox newest first (column 4 is
+   the date; unsorted, position 1 is the oldest). Every value is wrapped as
+   ``{"0": value}``; per entry
    ``@unid``, ``@unread: "true"`` only when unread, and columns ``$70``
    datetime ``YYYYMMDDTHHMMSS,cc-03``, ``$93`` sender, ``$73`` subject.
    ``UnreadCountInfo`` adds nothing on this server, so the unread count comes
@@ -55,8 +56,9 @@ _MAIL_DOMAIN = ".grude.ufmg.br"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (FrequenciaUFMG read-only mail reader)"}
 _MAX_RESPONSE_BYTES = 1_500_000
 MAX_MESSAGES = 40
-# Entries read to count unread messages; the newest are listed.
-MAX_COUNTED = 500
+# Entries per view page, and pages read to count unread messages.
+PAGE_SIZE = 500
+MAX_PAGES = 4
 MAX_TEXT_CHARS = 100_000
 _UNID = re.compile(r"[0-9A-F]{32}")
 # The member root names the mail file in a meta refresh: url=https://host/a/b/user.nsf
@@ -64,7 +66,9 @@ _MAIL_PATH = re.compile(
     r"url=https://[^/\"'\s]+(/(?:[A-Za-z0-9_.\-]+/){0,8}[A-Za-z0-9_.\-]+\.nsf)",
     re.IGNORECASE,
 )
-_LOGIN_MARKERS = ("names.nsf?login", 'name="password"', "/idp/")
+# The Domino login page posts to names.nsf?Login; message text never carries
+# that form, so a link in a message is not mistaken for an expired session.
+_LOGIN_FORM = re.compile(rb"<form[^>]*action=[\"']?[^\"'>]*names\.nsf\?login", re.IGNORECASE)
 _DATE_COLUMN, _SENDER_COLUMN, _SUBJECT_COLUMN = "$70", "$93", "$73"
 _DOMINO_DATE = re.compile(
     r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:,\d+)?(Z|[+-]\d{2}(?:\d{2})?)?"
@@ -139,13 +143,23 @@ class UfmgMailClient:
 
         opener = self._opener_factory(ltpa_jar(token))
         base = self._mail_file(opener, timeout=timeout)
-        view = self._view(opener, base, f"ResortDescending=4&Count={MAX_COUNTED}", timeout)
-        _count(view)
-        parsed = [_message(entry) for entry in _entries(view)]
-        messages = [message for message in parsed if message is not None]
+        messages: list[dict[str, Any]] = []
+        start, total = 1, 0
+        for _page in range(MAX_PAGES):
+            view = self._view(
+                opener, base, f"ResortDescending=4&Start={start}&Count={PAGE_SIZE}", timeout
+            )
+            total = _count(view)
+            parsed = [_message(entry) for entry in _entries(view)]
+            messages.extend(message for message in parsed if message is not None)
+            start += PAGE_SIZE
+            if start > total:
+                break
         return {
             "messages": messages[:MAX_MESSAGES],
             "unread_count": sum(1 for message in messages if message["unread"]),
+            # False when the inbox is larger than the pages read.
+            "unread_count_complete": start > total,
         }
 
     def message_text(self, token: str, unid: str, *, timeout: float) -> str:
@@ -246,8 +260,7 @@ def _codec(charset: str) -> str:
 
 
 def _looks_like_login(raw: bytes) -> bool:
-    head = raw[:4_000].decode("iso-8859-1").lower()
-    return any(marker in head for marker in _LOGIN_MARKERS)
+    return _LOGIN_FORM.search(raw[:20_000]) is not None
 
 
 def _count(view: dict[str, Any]) -> int:
@@ -271,7 +284,7 @@ def _entries(view: dict[str, Any]) -> list[dict[str, Any]]:
     entries = view.get("viewentry", [])
     if not isinstance(entries, list):
         raise InvalidMail("view_unrecognized")
-    return [entry for entry in entries[:MAX_COUNTED] if isinstance(entry, dict)]
+    return [entry for entry in entries[:PAGE_SIZE] if isinstance(entry, dict)]
 
 
 def _message(entry: dict[str, Any]) -> dict[str, Any] | None:

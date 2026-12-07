@@ -180,6 +180,21 @@ void _readerTests() {
     expect(renewals, 0);
   });
 
+  test('a body read renews an expired session once', () async {
+    var renewals = 0;
+    final gateway = _Gateway([], bodies: {_idA: 'Texto'})
+      ..bodyFailures.add(expired);
+    final reader = BackendUfmgMailReader(
+      gateway,
+      reconnect: () async {
+        renewals++;
+        return true;
+      },
+    );
+    expect(await reader.readBody(_idA), 'Texto');
+    expect(renewals, 1);
+  });
+
   test('reads a body or reports null', () async {
     final gateway = _Gateway([], bodies: {_idA: 'Texto'});
     final reader = BackendUfmgMailReader(gateway);
@@ -324,6 +339,7 @@ final class _Gateway implements BackendUfmgMailGateway {
 
   final List<Object> _answers;
   final Map<String, String> bodies;
+  final bodyFailures = <Object>[];
 
   @override
   Future<PythonUfmgMailInbox> readUfmgMailInbox() async {
@@ -333,9 +349,11 @@ final class _Gateway implements BackendUfmgMailGateway {
   }
 
   @override
-  Future<String> readUfmgMailMessage(String id) async =>
-      bodies[id] ??
-      (throw const PythonBackendException(PythonBackendError.unavailable));
+  Future<String> readUfmgMailMessage(String id) async {
+    if (bodyFailures.isNotEmpty) throw bodyFailures.removeAt(0);
+    return bodies[id] ??
+        (throw const PythonBackendException(PythonBackendError.unavailable));
+  }
 }
 
 final class _FakeReader implements UfmgMailReader {

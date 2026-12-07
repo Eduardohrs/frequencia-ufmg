@@ -153,12 +153,13 @@ def test_inbox_lists_newest_first_and_counts_unread_with_get_only() -> None:
             {"id": UNID_A, "sender": "", "subject": "", "received_at": None, "unread": True},
         ],
         "unread_count": 2,
+        "unread_count_complete": True,
     }
     first, second = (request for request, _timeout in opener.requests)
     assert first.full_url == "https://correio.grude.ufmg.br/"
     assert second.full_url == (
         f"https://correio.grude.ufmg.br{MAIL}/($Inbox)?ReadViewEntries"
-        "&OutputFormat=JSON&ResortDescending=4&Count=500"
+        "&OutputFormat=JSON&ResortDescending=4&Start=1&Count=500"
     )
     assert {request.get_method() for request, _ in opener.requests} == {"GET"}
     assert {timeout for _, timeout in opener.requests} == {7}
@@ -178,9 +179,44 @@ def test_inbox_keeps_the_newest_forty() -> None:
     assert inbox["unread_count"] == 45
 
 
+def test_large_inboxes_are_counted_page_by_page() -> None:
+    page = [entry(UNID_A, "20261207T101500,00Z")]
+    unread_page = [entry(UNID_B, "20261101T101500,00Z", unread=True)]
+    client, opener = reader(
+        (LANDING, MEMBER), (view(page, "700"), MEMBER), (view(unread_page, "700"), MEMBER)
+    )
+
+    inbox = client.inbox("token", timeout=5)
+
+    assert inbox["unread_count"] == 1
+    assert inbox["unread_count_complete"] is True
+    assert [message["id"] for message in inbox["messages"]] == [UNID_A, UNID_B]
+    assert opener.requests[2][0].full_url.endswith("&Start=501&Count=500")
+
+    pages = [(view(page, "2500"), MEMBER) for _ in range(um.MAX_PAGES)]
+    client, opener = reader((LANDING, MEMBER), *pages)
+    inbox = client.inbox("token", timeout=5)
+    assert inbox["unread_count_complete"] is False
+    assert len(opener.requests) == 1 + um.MAX_PAGES
+
+
+def test_a_message_quoting_the_login_page_link_is_still_read() -> None:
+    body = (
+        b'<p>Entre em <a href="https://sistemas.ufmg.br/idp/login.jsp">MinhaUFMG</a>'
+        b" names.nsf?Login</p>"
+    )
+    client, _ = reader((LANDING, MEMBER), (body, MEMBER))
+
+    assert client.message_text("token", UNID_A, timeout=5).startswith("Entre em MinhaUFMG")
+
+
 def test_an_empty_inbox_and_odd_dates() -> None:
     client, _ = reader((LANDING, MEMBER), (view([], total="0"), MEMBER))
-    assert client.inbox("token", timeout=5) == {"messages": [], "unread_count": 0}
+    assert client.inbox("token", timeout=5) == {
+        "messages": [],
+        "unread_count": 0,
+        "unread_count_complete": True,
+    }
 
     for raw in ["20261307T101500,00Z", "garbage", ""]:
         assert um._date({"datetime": {"0": raw}}) is None
