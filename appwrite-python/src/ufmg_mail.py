@@ -35,11 +35,17 @@ from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from time import perf_counter
 from typing import Any, Protocol
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import Request
+from urllib.request import (
+    HTTPCookieProcessor,
+    HTTPRedirectHandler,
+    OpenerDirector,
+    Request,
+    build_opener,
+)
 
-from siga_study_plan import default_opener, ltpa_jar
+from siga_study_plan import ltpa_jar
 from sync_timing import Telemetry, _emit
 from ufmg_session_store import UFMGReauthenticationRequired
 
@@ -86,12 +92,40 @@ class _Opener(Protocol):
     def open(self, request: Request, *, timeout: float) -> Any: ...
 
 
+class _MailRedirectHandler(HTTPRedirectHandler):
+    """Follows HTTPS redirects inside the mail cluster (correio -> member) and to
+    the MinhaUFMG login, which the reader reports as an expired session."""
+
+    def redirect_request(
+        self,
+        request: Request,
+        file_pointer: Any,
+        code: int,
+        message: str,
+        headers: Any,
+        new_url: str,
+    ) -> Request | None:
+        target = urlsplit(new_url)
+        host = target.hostname or ""
+        if target.scheme != "https" or not (
+            host.endswith(_MAIL_DOMAIN) or host == "sistemas.ufmg.br"
+        ):
+            raise URLError("untrusted UFMG mail redirect")
+        return super().redirect_request(request, file_pointer, code, message, headers, new_url)
+
+
+def mail_opener(jar: CookieJar) -> OpenerDirector:
+    """HTTPS-only opener that keeps the cluster member's session cookie."""
+
+    return build_opener(HTTPCookieProcessor(jar), _MailRedirectHandler())
+
+
 class UfmgMailClient:
     """GET-only reader of the user's Domino mail file."""
 
     def __init__(
         self,
-        opener_factory: Callable[[CookieJar], _Opener] = default_opener,
+        opener_factory: Callable[[CookieJar], _Opener] = mail_opener,
         *,
         telemetry: Telemetry | None = None,
         clock: Callable[[], float] = perf_counter,

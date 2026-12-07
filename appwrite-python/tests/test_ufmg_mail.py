@@ -2,6 +2,7 @@
 
 import json
 from email.message import Message
+from http.cookiejar import CookieJar
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -411,3 +412,26 @@ def test_routes_require_authentication_and_build_the_real_client(
     assert function._is_public_api_path("/v1/ufmg/mail")
     assert function._is_public_api_path(f"/v1/ufmg/mail/messages/{UNID_A}")
     assert not function._is_public_api_path("/v1/ufmg/mail/messages/lowercase")
+
+
+@pytest.mark.parametrize(
+    ("target", "allowed"),
+    [
+        ("https://pandorga.grude.ufmg.br/", True),
+        ("https://sistemas.ufmg.br/idp/login.jsp", True),
+        ("http://pandorga.grude.ufmg.br/", False),
+        ("https://grude.ufmg.br.evil.example/", False),
+        ("https://example.com/", False),
+    ],
+)
+def test_the_real_opener_follows_redirects_only_inside_ufmg(target: str, allowed: bool) -> None:
+    opener = um.mail_opener(CookieJar())
+    handler = next(h for h in opener.handlers if isinstance(h, um._MailRedirectHandler))
+    request = Request("https://correio.grude.ufmg.br/")
+    if allowed:
+        followed = handler.redirect_request(request, None, 302, "Found", Message(), target)
+        assert followed is not None and followed.full_url == target
+    else:
+        with pytest.raises(URLError):
+            handler.redirect_request(request, None, 302, "Found", Message(), target)
+    assert um.UfmgMailClient()._opener_factory is um.mail_opener
