@@ -87,7 +87,7 @@ jobs:
       - run: ruff check .
       - run: mypy src
       - run: pytest
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: backend/coverage.xml
           flags: backend
@@ -101,7 +101,7 @@ jobs:
           python -m coverage run --data-file=backend/.coverage-demo --source=demo --omit="*/test_*.py" -m unittest discover -s demo -v
           python -m coverage report --data-file=backend/.coverage-demo --fail-under=100
           python -m coverage xml --data-file=backend/.coverage-demo -o demo/coverage.xml
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: demo/coverage.xml
           flags: demo
@@ -141,7 +141,7 @@ jobs:
           cp ../backend/src/frequencia_ufmg/*.py .bundle/src/frequencia_ufmg/
           tar -C .bundle -czf appwrite-python.tar.gz requirements.txt src
           tar -tzf appwrite-python.tar.gz
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: appwrite-python/coverage.xml
           flags: appwrite-python
@@ -203,7 +203,7 @@ jobs:
               )
           print(f"Line coverage: {hit}/{found} (100%)")
           PY
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: apps/client/coverage/lcov.info
           flags: flutter
